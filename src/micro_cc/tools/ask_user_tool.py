@@ -1,4 +1,4 @@
-from typing import TypedDict, List, NotRequired
+from typing import TypedDict, List, NotRequired, Union
 
 
 class AskOption(TypedDict):
@@ -12,6 +12,10 @@ class AskQuestion(TypedDict):
     header: str
     options: List[AskOption]  # [] for a freeform/chat question
     multiSelect: bool
+    # edit: bool
+    # scale: Union[min, max, step, unit, default]
+    # rank: str
+    # canvas: dict ## freeform
 
 
 _REQUIRED_QUESTION_KEYS = ("question", "header", "options", "multiSelect")
@@ -47,10 +51,24 @@ async def ask_user_question_tool_(
     """
     Ask the user one or more questions, shown one at a time in order. Each
     question independently picks one of three modes:
-      - freeform: options=[] — user types a real text answer
-      - single-choice: options set, multiSelect=false — user picks exactly one
-      - multi-choice: options set, multiSelect=true — user toggles any number
+        - freeform: options=[] — user types a real text answer
+        - single-choice: options set, multiSelect=false — user picks exactly one
+        - multi-choice: options set, multiSelect=true — user toggles any number
         of options, then confirms
+        - canvas: gives you the option to depict to user visually. Example:
+            {"w": 100, "h": 30, "shapes": [
+                {"box":   {"x": 2, "y": 1, "w": 45, "h": 12, "title": "Option A · 2 columns", "border": "round"}},
+                {"text":  {"x": 5, "y": 3, "s": "Q3 revenue", "bold": true}},
+                {"fill":  {"x": 5, "y": 5, "w": 18, "h": 6, "shade": "▒"}},
+                {"line":  {"x1": 47, "y1": 7, "x2": 55, "y2": 7, "arrow": true}},
+                {"table": {"x": 56, "y": 1, "rows": [["", "A", "B"], ["cost", "40k", "65k"]]}},
+                {"chart": {"x": 56, "y": 8, "w": 40, "h": 10, "spec": {"kind": "line", "series": []}}},
+                {"dots":  {"points": [[10, 20], [11, 21]]}}
+            ]}
+        - edit: the question carries a draft, and the answer is the text as the user edited it.
+        - scale: min, max, step, unit, default, moved with ← →.
+        - rank: the options, reordered by the user.
+        - form: fields[{label, kind: text|number|choice, options?, default?}]
     An "Other" option for typing a custom answer is always added to option
     lists automatically — never add your own.
 
