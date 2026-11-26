@@ -5,6 +5,7 @@ These functions consume streams in the caller's task without prefetch/retry.
 """
 
 import json
+import uuid
 from typing import Literal
 
 from micro_cc.models.types import ContentBlock, Response, ResponseStream, Usage
@@ -74,7 +75,8 @@ def response(raw, *, reasoning: Reasoning = "none") -> Response:
             args = {}
             parse_error = str(e)
         blocks.append(ContentBlock(
-            type="tool_use", name=tc.function.name, input=args, id=tc.id, parse_error=parse_error,
+            type="tool_use", name=tc.function.name, input=args, parse_error=parse_error,
+            id=tc.id or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
         ))
     finish = getattr(raw.choices[0], "finish_reason", None) or ""
     return Response(content=blocks, usage=_usage(raw), stop_reason=_STOP.get(finish, finish))
@@ -142,7 +144,8 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
             except json.JSONDecodeError as e:
                 parse_error = str(e)
         blocks.append(ContentBlock(
-            type="tool_use", name=tc["name"], input=args, id=tc["id"], parse_error=parse_error,
+            type="tool_use", name=tc["name"], input=args, parse_error=parse_error,
+            id=tc["id"] or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
         ))
     result = Response(content=blocks, usage=usage, stop_reason=_STOP.get(finish, finish))
     yield {"type": "response", "response": result, "usage": usage}

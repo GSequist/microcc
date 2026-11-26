@@ -187,7 +187,7 @@ def validate_catalog(doc) -> tuple:
     return entries, default if isinstance(default, str) else None, skipped
 
 
-_PROVIDER_STR = ("name", "base_url", "base_url_env", "api_key_env", "api_key", "ids_from", "model_env",
+_PROVIDER_STR = ("name", "variant_of", "base_url", "base_url_env", "api_key_env", "api_key", "ids_from", "model_env",
                  "region", "region_env", "project_env")
 CLIENTS = ("bedrock", "vertex")
 

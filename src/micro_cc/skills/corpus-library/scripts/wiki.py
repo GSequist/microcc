@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Corpus library toolkit: manifest, assign, place, index, verify. Stdlib only; copied into <lib>/_meta/."""
-import argparse, hashlib, json, os, posixpath, re, shutil, sys
+import argparse, difflib, hashlib, json, os, posixpath, re, shutil, sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 MAX_CHILDREN = 30
 SKIP_FILES = {".DS_Store", "Thumbs.db"}
@@ -48,7 +48,7 @@ Free-text lookup: `grep -i <term> _meta/manifest.jsonl` searches every doc's tit
 ## Protocols
 ### Add docs
 1. `python3 _meta/wiki.py scan --source <new-folder>` (omit `--source` to rescan known sources). Dedupes by sha256.
-2. `python3 _meta/wiki.py todo` lists new docs. Read each, write `{"id","title","summary","entities":[],"tags":[]}` jsonl lines to `_meta/profiles/<batch>.jsonl` (parallel subagents: one file each), then `python3 _meta/wiki.py ingest`.
+2. `python3 _meta/wiki.py todo` lists new docs. Read each, write `{"id","title","summary","entities":[],"tags":[]}` jsonl lines to `_meta/profiles/<batch>.jsonl` (parallel subagents: one file each; reuse existing entity and tag spellings from the manifest), then `python3 _meta/wiki.py ingest`.
 3. Choose buckets using `_meta/taxonomy.md`: `wiki.py assign --match REGEX --bucket path` for bulk, or `ingest` jsonl lines `{"id","bucket"}`. No fit -> `_inbox`. A genuinely new bucket: add a `path/ :: rule` line to taxonomy.md, keep `approved: yes`, and tell the user.
 4. `python3 _meta/wiki.py place`, then `index`, then `finish` (runs `verify`). Append a line to `_meta/log.md` for any manual decision.
 
@@ -57,6 +57,9 @@ Traverse as above; use `grep` on `manifest.jsonl` to jump; cite the doc's `lib_p
 
 ### Rebalance
 When `verify` warns about a folder over the limit or `_inbox/` grows: propose a split to the user (new `path/ :: rule` lines), and only after approval re-assign (`assign` / `ingest` with a new `bucket`), `place` (moves files), `index`, `finish`.
+
+### Lint
+`python3 _meta/wiki.py lint` finds entity aliases, missing/orphan entity pages, tag variants, possible versions/superseded docs, weak summaries and taxonomy drift. Mechanical findings: fix them (rewrite the jsonl field via `ingest`, or edit `_entities/`). Candidate findings (merge entities? which version is current?): read the docs, decide, log the decision. Run it after every add and before `finish`.
 
 ### Resume an interrupted build
 Line 1 of this file shows the phase. Run `python3 _meta/wiki.py status`; it prints state and the next command. Every step is idempotent.
@@ -446,6 +449,77 @@ def verify(lib, rows):
     return errs, warns
 
 
+def cmd_lint(a):
+    lib = Path(a.lib)
+    rows = load_rows(lib)
+    _, rules = read_taxonomy(lib)
+    suffix = re.compile(r"\b(gmbh|ag|inc|ltd|llc|plc|corp|co|kg|bv|sa|s\.?r\.?o)\b\.?", re.I)
+    norm = lambda s: re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", suffix.sub(" ", s.lower()))).strip()
+    noise = re.compile(r"\b((19|20)\d{2}|v?\d+(\.\d+)*|final|draft|copy|signed|executed|rev|revision|version)\b")
+    placed = [r for r in rows.values() if r["status"] == "placed"]
+    report = {}
+
+    spellings, docs_by_key = {}, {}
+    for r in rows.values():
+        for e in r.get("entities", []):
+            k = norm(e)
+            spellings.setdefault(k, set()).add(e)
+            docs_by_key.setdefault(k, set()).add(r["id"])
+    report["entity aliases (same name, different spelling) [mechanical]"] = [" | ".join(sorted(v)) for v in spellings.values() if len(v) > 1]
+    keys = sorted(k for k in spellings if k)
+    pairs = set()
+    if len(keys) <= 3000:
+        for k in keys:
+            for m in difflib.get_close_matches(k, keys, n=3, cutoff=0.88):
+                if m != k:
+                    pairs.add(tuple(sorted((k, m))))
+    report["entities with near-identical names, merge? [candidates: judge]"] = [f"{x} ~ {y}" for x, y in sorted(pairs)]
+
+    ent_dir = lib / "_entities"
+    pages = {p.stem: p for p in ent_dir.glob("*.md") if p.name != "_INDEX.md"} if ent_dir.is_dir() else {}
+    page_keys = {norm(k.replace("-", " ")) for k in pages}
+    report["entities in 3+ docs without an _entities page [mechanical]"] = [
+        f"{', '.join(sorted(spellings[k]))} ({len(ids)} docs)" for k, ids in sorted(docs_by_key.items()) if len(ids) >= 3 and k not in page_keys]
+    report["_entities pages matching no entity in the manifest [mechanical]"] = [f"_entities/{n}.md" for n, p in pages.items() if norm(n.replace("-", " ")) not in docs_by_key]
+    broken = []
+    for n, p in pages.items():
+        for link in re.findall(r"\]\(([^)#]+)", p.read_text()):
+            if not link.startswith(("http", "mailto:")) and not (p.parent / unquote(link)).exists() and not (lib / unquote(link)).exists():
+                broken.append(f"_entities/{n}.md -> {link}")
+    report["broken links in _entities pages [mechanical]"] = broken
+
+    tag_groups = {}
+    for r in rows.values():
+        for t in r.get("tags", []):
+            tag_groups.setdefault(re.sub(r"[^a-z0-9]", "", t.lower()).rstrip("s"), set()).add(t)
+    report["tag variants (case/plural/hyphen) [mechanical]"] = [" | ".join(sorted(v)) for v in tag_groups.values() if len(v) > 1]
+
+    versions = {}
+    for r in placed:
+        k = re.sub(r"\s+", " ", noise.sub(" ", norm(r.get("title", "")))).strip()
+        if len(k) >= 8:
+            versions.setdefault(k, []).append(r)
+    report["same title apart from year/version/draft words: versions or superseded? [candidates: judge which is current]"] = [
+        f"{k}: " + "; ".join(f"{r['lib_path']} ({r['title']})" for r in v) for k, v in versions.items() if len(v) > 1]
+
+    report["weak profiles (summary < 20 chars or same as title) [mechanical]"] = [
+        r["lib_path"] for r in placed if len(r.get("summary", "")) < 20 or norm(r.get("summary", "")) == norm(r.get("title", ""))]
+    used = {r["bucket"] for r in placed}
+    report["buckets in use without a rule in taxonomy.md [mechanical]"] = sorted(b for b in used if b not in rules and b != "_inbox")
+    report["rules with no docs [mechanical]"] = sorted(d for d in rules if d != "_inbox" and not any(b == d or b.startswith(d + "/") for b in used))
+
+    total = 0
+    for title, items in report.items():
+        if items:
+            total += len(items)
+            print(f"\n## {title}: {len(items)}")
+            for it in items[:a.limit]:
+                print(" -", it)
+            if len(items) > a.limit:
+                print(f" ... {len(items) - a.limit} more")
+    print(f"\nlint: {total} findings. Mechanical = fix directly; candidates = read the docs and decide (record decisions in _meta/log.md).")
+
+
 def cmd_verify(a):
     lib = Path(a.lib)
     errs, warns = verify(lib, load_rows(lib))
@@ -485,6 +559,7 @@ def main():
     p = sp.add_parser("todo"); p.add_argument("--status", default="scanned"); p.add_argument("--limit", type=int, default=40); p.add_argument("--offset", type=int, default=0); p.add_argument("--unassigned", action="store_true")
     p = sp.add_parser("ingest"); p.add_argument("files", nargs="*")
     p = sp.add_parser("assign"); p.add_argument("--bucket", required=True); p.add_argument("--match"); p.add_argument("--tag"); p.add_argument("--ext"); p.add_argument("--override", action="store_true")
+    p = sp.add_parser("lint"); p.add_argument("--limit", type=int, default=25)
     for c in ("place", "index", "verify", "finish"):
         sp.add_parser(c)
     a = ap.parse_args()

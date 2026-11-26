@@ -8,8 +8,8 @@ import sys
 from rich.markup import escape as _markup_escape
 from micro_cc.utils import self_reload_
 from micro_cc.utils.history_mount_ import history_mount_
-from micro_cc.utils.msg_normalize_ import cut_short_calls
-from micro_cc.utils.msg_store_ import load_msgs, rewind_msgs, store_msgs
+from micro_cc.utils.msg_normalize_ import cut_short_calls, interrupted_run, window_base
+from micro_cc.utils.msg_store_ import claim_writer, load_msgs, rewind_msgs, store_msgs
 from micro_cc.utils.session_ipc_ import start_listener, stop_listener
 from micro_cc.utils.helpers import (
     check_ollama,
@@ -55,6 +55,7 @@ from micro_cc.tui_native.stdin_buffer_ import StdinBuffer, Paste
 from micro_cc.tui_native.keys_ import parse_key, is_key_release
 from micro_cc.utils.msg_store_ import load_checkpoint, load_memory_review_recap
 from micro_cc.tui_native.option_panel_ import OptionPanel, PanelItem
+import time
 
 # --------------- background noise: discard, don't persist ---------------
 # Background-thread logging to stderr corrupts the alt-screen; swallow it.
@@ -92,6 +93,7 @@ class MicroTui():
     ALLOW_SELECT = True
 
     _ESC_CLEAR_TIMEOUT = 1.5
+    _LISTEN_IDLE_S = 5
     _SPINNER = glyph("spinner")
     _RENDER_FRAME = 0.03  # cadence do_render is called at while the app is running
     # Streamed text reveal per frame: drain the backlog over ~_REVEAL_CATCHUP frames, clamped so it stays smooth.
@@ -223,6 +225,8 @@ class MicroTui():
         # on_submit is sync; wrap the async handler in a task.
         self.prompt.on_submit = lambda text: self._safe_task(self._on_prompt_submitted(text), "prompt submit")
         self.prompt.on_change = self._on_prompt_changed
+        self._time_last_key_typed = 0.0
+        self._user_sent_mid_turn = False
         self.message_list = VStack()
         self.messages_scroll = ScrollView(self.message_list, follow="end", primary=True)
         # Separate VStack so the subagent view doesn't share content with message_list.
@@ -340,6 +344,13 @@ class MicroTui():
         self._scroll_to_bottom()
         self.request_render()
 
+    def _turn_running(self) -> bool:
+        """A turn owns the conversation: claimed or streaming, parked on a question or an approval, or still unwinding
+        after Esc. Nothing may start a second turn beside it: two loops on one history delete each other's rows.
+        Every place that starts a turn checks this and sets _input_mode before its first await (the claim)."""
+        return self._input_mode in ("query_active", "question_asked", "awaiting_approval") or (
+            self._current_query_task is not None and not self._current_query_task.done())
+
     def _safe_task(self, coro, label: str = "") -> asyncio.Task:
         """Wrap task to catch exceptions and show as error row instead of corrupting screen."""
         async def _wrapped():
@@ -349,6 +360,13 @@ class MicroTui():
                 raise
             except Exception as e:
                 self._show_error_row(f"{label or 'background task'} crashed: {type(e).__name__}: {e}")
+                try:  # the row scrolls away; the traceback stays in ~/.micro-cc/task_crash.log
+                    import traceback
+                    from datetime import datetime
+                    with open(os.path.expanduser("~/.micro-cc/task_crash.log"), "a") as f:
+                        f.write(f"[{datetime.now().isoformat()}] {label} in {self._project_dir}\n{traceback.format_exc()}\n")
+                except OSError:
+                    pass
         return asyncio.create_task(_wrapped())
 
     def set_focus(self, component) -> None:
@@ -570,8 +588,9 @@ class MicroTui():
         self._safe_task(self._do_rewind(int(item.value)), "rewind")
 
     async def _do_rewind(self, cut_idx: int) -> None:
-        all_msgs = load_msgs(self._project_dir)
-        rewound_text = all_msgs[cut_idx].get("content", "")
+        all_msgs = load_msgs(self._project_dir)  # the window: cut_idx is a row number, msgs[cut_idx - base]
+        i = cut_idx - window_base(all_msgs)
+        rewound_text = all_msgs[i].get("content", "") if 0 <= i < len(all_msgs) else ""
         if not isinstance(rewound_text, str):
             rewound_text = ""
         rewind_msgs(self._project_dir, cut_idx)
@@ -593,9 +612,6 @@ class MicroTui():
 
 
     # ============================================= pickers
-
-    # ============================================= logins
-
 
     # ============================================= other
 
@@ -837,7 +853,8 @@ class MicroTui():
     REWIND_LIMIT = 50
 
     def get_rewind_options(self, messages):
-        """Return (index, label) pairs of user messages for rewind picker."""
+        """(row number, label) of the typed user messages in messages (a window from load_msgs) for the rewind picker."""
+        base = window_base(messages)
         options = []
         for i, msg in enumerate(messages):
             if msg.get("role") != "user":
@@ -847,7 +864,7 @@ class MicroTui():
                 "<system-reminder>"
             ):
                 continue
-            options.append((i, content.strip().replace("\n", " ")[:100]))
+            options.append((base + i, content.strip().replace("\n", " ")[:100]))
         return options[-self.REWIND_LIMIT :]
 
     async def _reload_messages_from_disk(self):
@@ -884,15 +901,26 @@ class MicroTui():
         self._flash_status("< GUI stopped — terminal is live again")
         for content in gui_session.drain_incoming():  # unclaimed wakeups go back to the terminal
             await self._inject_incoming_turn(content)
-        if self._input_mode != "query_active":  # a drained wakeup already started a turn; its finally drains the rest
+        if not self._turn_running():  # a drained wakeup already started a turn; its finally drains the rest
             await self._drain_next_queued()
 
     # ============================================= loading /reloadfing messages
 
     # ============================================= prompt mechanics files slash pickers
 
+    def _user_is_typing(self) -> str:
+        """'sent': you queued a message Claude hasn't read; 'typing': a fresh draft; '': neither."""
+        if self._input_mode != "query_active" or self._subagent_viewing_target is not None:
+            return ""
+        if self._user_sent_mid_turn:
+            return "sent"
+        if self.prompt.text.strip() and time.monotonic() - self._time_last_key_typed < self._LISTEN_IDLE_S:
+            return "typing"
+        return ""
+
     def _on_prompt_changed(self, text: str) -> None:
         """Typing drives the live panel: slash commands first, then @file mentions."""
+        self._time_last_key_typed = time.monotonic()
         if not (self._open_slash_panel(text) or self._open_at_panel()):
             self._live_panel.close()
 
@@ -1135,7 +1163,7 @@ class MicroTui():
 
         # Gate builtins mid-stream: they mutate message_list/_loop_msgs that the in-flight turn writes to.
         # Mod commands only reach the api, whose send_prompt queues, so they run mid-stream.
-        if (matched_prefix is not None or handler is not None) and self._input_mode == "query_active":
+        if (matched_prefix is not None or handler is not None) and self._turn_running():
             self._flash_status(
                 "~ still streaming — esc to interrupt, then retry the command", seconds=4
             )
@@ -1181,17 +1209,20 @@ class MicroTui():
             names = ", ".join(os.path.basename(p) for p in image_paths)
             query = f"[image(s) attached: {names}]"
 
-        if self._input_mode == "query_active":
+        if self._turn_running():
             msg = {"type": "user_queued", "content": query}
             row = await self._mount_row(msg)
             self._queue.append((query, row, msg, encoded_image))
             self.prompt.clear()
+            self._user_sent_mid_turn = True
             return
 
+        self._input_mode = "query_active"  # the claim, before any await: an event arriving meanwhile queues
         await self._mount_row({"type": "user", "content": query})
         self.prompt.clear()
 
         if not any_configured():
+            self._input_mode = "idle"
             err = {"type": "error", "content": "No API endpoint configured — run /login"}
             await self._mount_row(err)
             return
@@ -1223,7 +1254,6 @@ class MicroTui():
                 self._refresh_status()
                 return
 
-        self._input_mode = "query_active"
         self._current_query_task = self._safe_task(self.do_query(query, encoded_image=encoded_image), "do_query")
 
     def _get_ui(self):
@@ -1249,6 +1279,7 @@ class MicroTui():
 
     async def do_query(self, query, encoded_image=None) -> None:
         self._set_busy(True)
+        self._user_sent_mid_turn = False  # a message queued last turn starts this one: Claude reads it as the query
         self._loop_msgs = load_msgs(self._project_dir)
         container = self.message_list
 
@@ -1269,6 +1300,7 @@ class MicroTui():
                 max_tokens=self._trim_budget,
                 surface="tui",
                 encoded_image=encoded_image,
+                paused=self._user_is_typing
             ):
                 etype = event.get("type")
                 etype_handler = ETYPES.get(etype)
@@ -1293,18 +1325,21 @@ class MicroTui():
             # Self-reload only when nothing is queued, so a queued prompt isn't lost.
             if not await self._drain_next_queued():
                 await self_reload_ui_.maybe_self_reload(self)
+                # An event that arrived while this turn was finishing was queued (the turn still ran): start it now.
+                await self._drain_next_queued()
 
     # ============================================= do query
 
     # ============================================= subagents
 
     async def _inject_incoming_turn(self, content: str) -> None:
-        """Start a turn now if idle, queue if busy, or hand to the browser during /gui."""
+        """The one door for turns nobody typed (session messages, subagent checkpoints, watches, polls, schedules,
+        background-process events): start now if no turn is running, else queue behind it; the browser during /gui."""
         if self._input_mode == "gui":
             from micro_cc.webui import session as gui_session
             gui_session.push_incoming(content)
             return
-        if self._input_mode == "query_active":
+        if self._turn_running():
             # Merge monitor events piling up behind a busy turn into one queued turn.
             if content.startswith("[monitor:") and self._queue and self._queue[-1][0].startswith("[monitor:"):
                 prev, prev_row, prev_msg, _ = self._queue.pop()
@@ -1316,8 +1351,8 @@ class MicroTui():
             row = await self._mount_row(msg)
             self._queue.append((content, row, msg, None))
             return
+        self._input_mode = "query_active"  # the claim, before any await: an event arriving meanwhile queues
         await self._mount_row({"type": "user", "content": content})
-        self._input_mode = "query_active"
         self._current_query_task = self._safe_task(self.do_query(content), "do_query")
 
     def _on_session_message(self, from_dir: str, text: str) -> None:
@@ -1523,13 +1558,13 @@ class MicroTui():
             self.message_list.add(self._whats_new_row)
         self.messages_scroll.scroll_to_end()
 
-        cut = cut_short_calls(self.__existing_msgs)
-        if cut:
+        if interrupted_run(self.__existing_msgs):
             warn = theme_store_.get("warn")
-            names = ", ".join(dict.fromkeys(cut))
+            cut = cut_short_calls(self.__existing_msgs)
+            during = f" during {', '.join(dict.fromkeys(cut))}" if cut else ""
             self._call_later(1.0, lambda: self._flash_status(
-                f"[{warn}]~ last run was cut off during {names}: marked interrupted, Claude will check state[/{warn}]",
-                seconds=8,
+                f"[{warn}]~ last run was cut off{during} before its final reply: /resume continues it[/{warn}]",
+                seconds=10,
             ))
 
         for _s in model_catalog.CATALOG_STATUS["skipped"]:
@@ -1628,6 +1663,12 @@ def start_():
     else:
         project_dir = os.getcwd()
 
+    # One writer per project: a second TUI (or a headless run here) would interleave appends into messages.jsonl.
+    holder = claim_writer(project_dir)
+    if holder is not None:
+        _real_print(f"micro-cc is already open on {project_dir} (pid {holder}). Close it first, or open another directory.",
+                    file=sys.stderr)
+        return  # a clean return: the supervisor must not read this as a boot failure
     existing_msgs = load_msgs(project_dir)
     app = MicroTui(project_dir, messages=existing_msgs)
 

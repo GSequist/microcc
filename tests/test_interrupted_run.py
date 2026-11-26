@@ -24,7 +24,9 @@ os.environ["MICRO_CC_POSTGRES_URL"] = ""
 
 from micro_cc import start_headless_ as headless  # noqa: E402
 from micro_cc.utils import inbox_store_ as inbox, msg_store_  # noqa: E402
-from micro_cc.utils.msg_normalize_ import REPAIR_RESULT_TEXT, cut_short_calls, repair_dangling_tool_use  # noqa: E402
+from micro_cc.utils.msg_normalize_ import (  # noqa: E402
+    DROPPED_CALL_TEXT, DROPPED_RESULT_TEXT, REPAIR_RESULT_TEXT, cut_short_calls, repair_dangling_tool_use,
+)
 from micro_cc.utils.msg_store_ import _get_storage_dir, load_checkpoint, load_msgs, store_checkpoint, store_msgs  # noqa: E402
 from micro_cc.postgres_store import pg_store_  # noqa: E402
 from micro_cc.utils.helpers import project_hash  # noqa: E402
@@ -100,6 +102,68 @@ class RepairTextTests(unittest.TestCase):
         self.assertEqual(repair_dangling_tool_use(msgs), msgs)
 
 
+def res(*ids):
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": i, "content": f"r{i}"} for i in ids]}
+
+
+def pairs_ok(msgs):
+    """Every call answered exactly once by the row right after it; no other result anywhere."""
+    for i, m in enumerate(msgs):
+        c = m["content"] if isinstance(m["content"], list) else []
+        uses = [b["id"] for b in c if b.get("type") == "tool_use"]
+        got = [b["tool_use_id"] for b in c if b.get("type") == "tool_result"]
+        prev = msgs[i - 1]["content"] if i and isinstance(msgs[i - 1]["content"], list) else []
+        if got != [b["id"] for b in prev if b.get("type") == "tool_use"] and got:
+            return False
+        if uses:
+            nxt = msgs[i + 1]["content"] if i + 1 < len(msgs) and isinstance(msgs[i + 1]["content"], list) else []
+            if [b.get("tool_use_id") for b in nxt if b.get("type") == "tool_result"] != uses:
+                return False
+    return True
+
+
+class RepairPairsTests(unittest.TestCase):
+    def test_duplicate_result_row_is_dropped_in_place(self):
+        msgs = [call("t1", "bash_", command="ls"), res("t1"), res("t1"), {"role": "assistant", "content": "done"}]
+        out = repair_dangling_tool_use(msgs)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(out[1], res("t1"))
+        self.assertEqual(out[2]["content"], DROPPED_RESULT_TEXT)
+        self.assertTrue(pairs_ok(out))
+
+    def test_duplicate_result_inside_one_row(self):
+        out = repair_dangling_tool_use([call("t1", "bash_", command="ls"), res("t1", "t1")])
+        self.assertEqual(out[1], res("t1"))
+
+    def test_result_found_in_a_later_user_row_moves_up(self):
+        # a stray row between the call and its result (e.g. a patch stored first) no longer costs the real result
+        msgs = [call("t1", "bash_", command="ls"), {"role": "user", "content": "patch"}, res("t1")]
+        out = repair_dangling_tool_use(msgs)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(out[1]["content"][0]["content"], "rt1")
+        self.assertEqual(out[2]["content"], DROPPED_RESULT_TEXT)
+        self.assertTrue(pairs_ok(out))
+
+    def test_orphan_result_after_a_text_reply_is_dropped(self):
+        msgs = [{"role": "user", "content": "go"}, {"role": "assistant", "content": "hi"},
+                {"role": "user", "content": [*res("t9")["content"], {"type": "text", "text": "next"}]}]
+        out = repair_dangling_tool_use(msgs)
+        self.assertEqual(out[2]["content"], [{"type": "text", "text": "next"}])
+
+    def test_duplicated_call_row_is_dropped(self):
+        msgs = [call("t1", "bash_", command="ls"), res("t1"), call("t1", "bash_", command="ls"), res("t1")]
+        out = repair_dangling_tool_use(msgs)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(out[2]["content"], DROPPED_CALL_TEXT)
+        self.assertEqual(out[3]["content"], DROPPED_RESULT_TEXT)
+        self.assertTrue(pairs_ok(out))
+
+    def test_window_starting_on_a_result_row(self):
+        out = repair_dangling_tool_use([res("t0"), call("t1", "read_", path="a"), res("t1")])
+        self.assertEqual(out[0]["content"], DROPPED_RESULT_TEXT)
+        self.assertTrue(pairs_ok(out[1:]))
+
+
 class CutShortTests(unittest.TestCase):
     def test_tail_repair_names_the_cut_calls(self):
         out = repair_dangling_tool_use([{"role": "user", "content": "go"}, call("t1", "use_tool_", name="browser", args={})])
@@ -123,7 +187,7 @@ class SummaryTests(unittest.TestCase):
         with patch.object(os, "replace", side_effect=OSError("disk")):
             with self.assertRaises(OSError):
                 store_checkpoint(pd, "second", 4, 20)
-        self.assertEqual(load_checkpoint(pd), {"content": "first", "as_of_index": 3, "folded_tokens": 10})
+        self.assertEqual(load_checkpoint(pd), {"content": "first", "as_of_index": 3, "folded_tokens": 10, "system_state": None})
         self.assertEqual([p.name for p in _get_storage_dir(pd).glob("*.tmp")], [])
 
 
@@ -450,7 +514,7 @@ class PostgresBackendTests(LoopCase):
 
         with patch("micro_cc.claude_loop_.model_call", model):
             await headless.run_headless(self.pd, "weather?")
-        self.assertEqual(seen, [0, 3])
+        self.assertEqual(seen, [1, 3])  # the query is stored before the first model call
         roles = [m["role"] for m in load_msgs(self.pd)]
         self.assertEqual(roles, ["user", "assistant", "user", "assistant"])
 
@@ -467,7 +531,7 @@ class PostgresBackendTests(LoopCase):
     def test_checkpoint_upsert_replaces_and_erases(self):
         store_checkpoint(self.pd, "first", 3, 10)
         store_checkpoint(self.pd, "second", 5, 20)
-        self.assertEqual(load_checkpoint(self.pd), {"content": "second", "as_of_index": 5, "folded_tokens": 20})
+        self.assertEqual(load_checkpoint(self.pd), {"content": "second", "as_of_index": 5, "folded_tokens": 20, "system_state": None})
         msg_store_.erase_checkpoint(self.pd)
         self.assertIsNone(load_checkpoint(self.pd))
 

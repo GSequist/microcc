@@ -230,13 +230,16 @@ async def stream(gen, msg_id, project_dir, notice=None):
                     yield c
             yield sse({"type": "data-status", "id": "status", "data": {"text": event.get("message", ""), "at": time.time_ns() // 1_000_000}})
 
-        elif etype == "mcp_auth":
-            yield sse({"type": "data-status", "id": "status", "data": {"text": event.get("message", ""), "at": time.time_ns() // 1_000_000}})
-
         elif etype == "error":
             for c in close_all():
                 yield c
             yield sse({"type": "error", "errorText": event.get("message", "unknown error")})
+
+        elif etype == "listening":
+            # The loop itself waits (nothing parked, nothing in session); the tab just mirrors on/off.
+            yield sse({"type": "data-listening", "id": "listening", "data": {"on": event["on"]}, "transient": True})
+            yield sse({"type": "data-status", "id": "status", "data": {
+                "text": "waiting — finish typing…" if event["on"] else "resuming", "at": time.time_ns() // 1_000_000}})
 
         elif etype == "done":
             for c in close_all():

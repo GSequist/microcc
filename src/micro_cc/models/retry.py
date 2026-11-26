@@ -8,6 +8,7 @@ after that (dropped connection, 5xx, overloaded) re-sends the whole request and 
 
 import asyncio
 import os
+import sys
 
 BASE_SLEEP = 2
 
@@ -74,13 +75,13 @@ async def _open(send, *, stream, decode, decode_stream, timeout, retries, label)
                 return await prime_stream(decode_stream(raw), timeout)
             return decode(raw)
         except Exception as e:
-            print(f"\n[{label}]: {e}", flush=True)
+            print(f"\n[{label}]: {e}", file=sys.stderr, flush=True)  # stderr: stdout may be a JSON stream
             if attempt < retries - 1:
                 sleep_time = BASE_SLEEP * (2 ** attempt)
-                print(f"\n[{label}]: Retrying in {sleep_time}s (attempt {attempt + 1}/{retries})...")
+                print(f"\n[{label}]: Retrying in {sleep_time}s (attempt {attempt + 1}/{retries})...", file=sys.stderr, flush=True)
                 await asyncio.sleep(sleep_time)
             else:
-                print(f"\n[{label}]: Failed after {retries} attempts")
+                print(f"\n[{label}]: Failed after {retries} attempts", file=sys.stderr, flush=True)
     return None
 
 
@@ -96,7 +97,7 @@ async def _resilient(gen, reopen, retries, label):
             if resets >= retries or not is_transient(e):
                 raise
             resets += 1
-            print(f"\n[{label}]: stream dropped mid-turn: {e}; re-sending ({resets}/{retries})", flush=True)
+            print(f"\n[{label}]: stream dropped mid-turn: {e}; re-sending ({resets}/{retries})", file=sys.stderr, flush=True)
             yield {"type": "stream_reset", "error": f"{type(e).__name__}: {e}", "attempt": resets}
             await asyncio.sleep(BASE_SLEEP * (2 ** (resets - 1)))
             gen = await reopen()

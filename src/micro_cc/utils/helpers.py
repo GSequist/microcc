@@ -245,29 +245,39 @@ def start_ollama_daemon(timeout: float = 10.0) -> bool:
     return False
 
 
-def check_ollama(model: str, base_url: str = None) -> str:
-    """Validate Ollama daemon and model (empty string = ok)."""
+def check_ollama(model: str, base_url: str = None, cloud: bool = False) -> str:
+    """Validate an Ollama model tag against the local daemon, or Ollama Cloud's public list (empty string = ok)."""
     import urllib.request
     import json as _json
 
     if not model:
-        return "Enter a model tag, e.g. qwen3:14b"
+        return "Enter a model tag, e.g. " + ("gpt-oss:120b" if cloud else "qwen3:14b")
 
-    base_url = base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+    base_url = "https://ollama.com/v1" if cloud else base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     tags_url = base_url.rstrip("/").removesuffix("/v1") + "/api/tags"
 
     try:
-        with urllib.request.urlopen(tags_url, timeout=2) as resp:
+        with urllib.request.urlopen(tags_url, timeout=5 if cloud else 2) as resp:
             data = _json.loads(resp.read())
     except Exception:
+        if cloud:
+            return "Couldn't reach ollama.com to verify the model — check your connection and retry"
         return (
             f"Ollama daemon not reachable at {base_url}. "
             f"Run: brew install ollama && brew services start ollama, then: ollama pull {model}"
         )
 
-    tags = [m.get("name", "") for m in data.get("models", [])]
-    if model not in tags:
-        pulled = ", ".join(tags) if tags else "none"
+    models = {m.get("name", ""): m for m in data.get("models", [])}
+    if ":" not in model:
+        model += ":latest"  # Ollama resolves a bare name to :latest
+    if cloud:
+        if model not in models:
+            return f"Model '{model}' not on Ollama Cloud (drop any :cloud suffix) — browse ollama.com/search?c=cloud"
+        if "tools" not in models[model].get("capabilities", ["tools"]):
+            return f"Model '{model}' has no tool calling on Ollama Cloud — pick one tagged 'tools'"
+        return ""
+    if model not in models:
+        pulled = ", ".join(models) if models else "none"
         return f"Model '{model}' not pulled — run: ollama pull {model}  (pulled: {pulled})"
 
     return ""

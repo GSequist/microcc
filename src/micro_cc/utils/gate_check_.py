@@ -35,6 +35,12 @@ def _last_user_text(msgs: list) -> str:
     return ""
 
 
+def _request_before_window(project_dir: str) -> str:
+    """The latest typed request when the loaded window holds none (a long run that folded it into the summary)."""
+    from micro_cc.utils.msg_store_ import last_typed_request  # lazy: msg_store_ pulls in the model client
+    return last_typed_request(project_dir)[-2000:]
+
+
 async def needs_approval(name: str, tool_input, project_dir: str, msgs: list, model: str, provider: str) -> bool:
     """True = show the normal approval gate. Low risk passes, high risk always asks, medium asks the model."""
     risk, _ = gate_risk(name, tool_input, project_dir)
@@ -43,7 +49,7 @@ async def needs_approval(name: str, tool_input, project_dir: str, msgs: list, mo
 
     action = json.dumps(tool_input, ensure_ascii=False, default=str)[:4000]
     prompt = (
-        f"User's latest request:\n{_last_user_text(msgs) or '(none)'}\n\n"
+        f"User's latest request:\n{_last_user_text(msgs) or _request_before_window(project_dir) or '(none)'}\n\n"
         f"Project folder: {project_dir}\n\n"
         f"Proposed action: tool `{name}` with arguments:\n{action}\n\n"
         "Reply SAFE or ASK now."

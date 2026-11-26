@@ -76,8 +76,10 @@ def _user(content: list) -> list:
             if isinstance(tr, list):
                 # `tool` messages don't take images everywhere; the image rides in the next user message.
                 text = "\n".join(i["text"] for i in tr if i.get("type") == "text")
-                results.append({"role": "tool", "tool_call_id": block["tool_use_id"],
-                                "content": f"{text}\n{IMAGE_PLACEHOLDER}" if text else IMAGE_PLACEHOLDER})
+                # Stored history has images replaced by text: only point at a following image when one exists.
+                if any(i.get("type") == "image" for i in tr):
+                    text = f"{text}\n{IMAGE_PLACEHOLDER}" if text else IMAGE_PLACEHOLDER
+                results.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": text})
                 parts += [_image_part(i.get("source", {})) for i in tr if i.get("type") == "image"]
             else:
                 results.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": tr})
@@ -180,7 +182,8 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     dialect = c.get("reasoning")
     client = client_for(provider, alias, client_timeout)
 
-    if dialect == "ollama":
+    # Local Ollama sizes its window from env; Ollama Cloud serves the model's full window.
+    if provider == "ollama":
         max_tokens = max_tokens or int(os.getenv("OLLAMA_MAX_OUTPUT") or 4096)
     max_tokens = max_tokens or max_output_for(alias) or (None if c.get("omit_max_tokens") else FALLBACK_MAX_TOKENS)
     params = {
@@ -195,7 +198,7 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
 
     # Non-standard params must ride in extra_body; the SDK rejects unknown top-level kwargs.
     extra = {}
-    if dialect == "ollama":
+    if provider == "ollama":
         extra["options"] = {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX") or 32768)}
     if thinking and (dialect == "ollama" or supports_thinking(alias)):
         extra.update(_thinking_body(dialect, alias, reasoning_effort))

@@ -58,8 +58,10 @@ def _user(content: list) -> list:
             if isinstance(tr, list):
                 # function_call_output takes a string; the image rides in the following user item.
                 text = "\n".join(i["text"] for i in tr if i.get("type") == "text")
-                out.append({"type": "function_call_output", "call_id": block["tool_use_id"],
-                            "output": f"{text}\n[image attached — see following message]".lstrip()})
+                # Stored history has images replaced by text: only point at a following image when one exists.
+                if any(i.get("type") == "image" for i in tr):
+                    text = f"{text}\n[image attached — see following message]".lstrip()
+                out.append({"type": "function_call_output", "call_id": block["tool_use_id"], "output": text})
                 parts += [_image_part(i.get("source", {})) for i in tr if i.get("type") == "image"]
             else:
                 out.append({"type": "function_call_output", "call_id": block["tool_use_id"], "output": tr})

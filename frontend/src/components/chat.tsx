@@ -20,6 +20,8 @@ export function Chat() {
   const { session, commands, refresh } = useSession();
   const [modal, setModal] = useState<ModalKind>(null);
   const [question, setQuestion] = useState<PendingQuestion | null>(null);
+  // True while claude_loop waits for the user to finish typing (data-listening from bridge.py).
+  const [listening, setListening] = useState(false);
   const historyLoaded = useRef(false);
   // Set when this tab lost the stream (sleep, network, lease handover); the next good ping resyncs.
   const needsResync = useRef(false);
@@ -53,6 +55,7 @@ export function Chat() {
         setQuestion((part as any).data as PendingQuestion);
       }
       if (part.type === 'data-resync') needsResync.current = true; // applied once the stream settles
+      if (part.type === 'data-listening') setListening(Boolean((part as any).data?.on));
     },
 
     onError: (error) => {
@@ -88,6 +91,11 @@ export function Chat() {
   useEffect(() => {
     if ((status === 'ready' || status === 'error') && needsResync.current) resync();
   }, [status, resync]);
+
+  // A turn that ends or drops mid-wait never sends the "off" signal.
+  useEffect(() => {
+    if (status === 'ready' || status === 'error') setListening(false);
+  }, [status]);
 
   useEffect(() => {
     if (historyLoaded.current) return;
@@ -337,6 +345,7 @@ export function Chat() {
                 messages={messages}
                 setMessages={setMessages}
                 onCommand={handleCommand}
+                listening={listening}
               />
             </form>
           )}

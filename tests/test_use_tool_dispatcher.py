@@ -20,8 +20,9 @@ from micro_cc.models import ContentBlock, Response
 from micro_cc.models.apis.anthropic_messages import _stealth_tools, _unstealth_name
 from micro_cc.models.schema import function_to_schema
 from micro_cc.tools import search_tool_
-from micro_cc.tools.use_tool_ import resolve_call, use_tool_
-from micro_cc.utils import tokenization_simple as tok
+from micro_cc.tools.use_tool_ import use_tool_
+from micro_cc.utils.msg_normalize_ import resolve_call
+from micro_cc.utils import msg_store_, tokenization_simple as tok
 from micro_cc.utils.history_mount_ import history_mount_
 from micro_cc.utils.msg_normalize_ import normalize_message, reconstruct_message
 from micro_cc.webui.history import to_ui_messages
@@ -99,7 +100,7 @@ class LoopCase(unittest.IsolatedAsyncioTestCase):
             patch.object(loop_mod, "call_mcp_tool", self.mcp_call),
             patch.object(loop_mod, "load_checkpoint", lambda _: None),
             patch.object(loop_mod, "load_summary", lambda _: ""),
-            patch.object(loop_mod, "compact_checkpoint", AsyncMock()),
+            patch.object(loop_mod, "compact_checkpoint", AsyncMock(return_value=None)),
             patch.object(loop_mod, "save_token_stats", lambda _: None),
             patch.object(loop_mod.memory_store_, "list_memories", lambda **_: []),
         ):
@@ -290,7 +291,7 @@ class DispatcherLoopTests(LoopCase):
             turn(use("t2", "get_weather", {"city": "Paris"})),
             final(),
         )
-        await self.run_loop(model, [], dangerous={"use_tool_"}, on_event=approve)
+        await self.run_loop(model, msg_store_.load_msgs(self.tmp.name), dangerous={"use_tool_"}, on_event=approve)
         self.assertEqual(approvals, [])
 
         asked = []
@@ -302,22 +303,23 @@ class DispatcherLoopTests(LoopCase):
 
         q = {"question": "ok?", "header": "h", "options": [], "multiSelect": False}
         model = Scripted(turn(use("t1", "ask_user_question_tool_", {"questions": [q]})), final())
-        msgs = []
+        msgs = msg_store_.load_msgs(self.tmp.name)
         await self.run_loop(model, msgs, on_event=answer)
         self.assertEqual(asked, ["ask_user_question_tool_"])
         bad = Scripted(turn(use("t1", "ask_user_question_tool_", {"questions": "nope"})), final())
-        msgs = []
+        msgs = msg_store_.load_msgs(self.tmp.name)
         await self.run_loop(bad, msgs, on_event=answer)
-        self.assertTrue(self.results(msgs)[0]["is_error"])
+        self.assertTrue(self.results(msgs)[-1]["is_error"])
 
     def test_batching_uses_inner_name(self):
         read = use("a", "read_", {"path": "x"})
         read2 = use("b", "read_", {"path": "y"})
         bash = use("c", "bash_", {"command": "ls"})
         add = use("d", "search_tools", {"action": "add", "names": "x"})
-        batches = loop_mod._partition_tool_batches([(read, False), (read2, False), (bash, False), (add, False)])
-        self.assertEqual([(safe, [b.id for b, _ in blocks]) for safe, blocks in batches],
-                         [(True, ["a", "b"]), (False, ["c"]), (False, ["d"])])
+        calls = [{"id": b.id, "name": resolve_call(b)[0], "args": resolve_call(b)[1], "mcp": False}
+                 for b in (read, read2, bash, add)]
+        batches = loop_mod._partition_tool_batches(calls)
+        self.assertEqual([[c["id"] for c in batch] for batch in batches], [["a", "b"], ["c"], ["d"]])
         self.assertTrue(loop_mod._is_concurrency_safe(*resolve_call(use("f", "search_tools", {"action": "discover"}))))
         self.assertFalse(loop_mod._is_concurrency_safe(*resolve_call(add)))
 

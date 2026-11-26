@@ -7,6 +7,7 @@ server-side fallback, direct API only), `auth: oauth` (Claude Code identity) and
 
 import asyncio
 import os
+import re
 
 from anthropic import AsyncAnthropic, AsyncAnthropicBedrockMantle, AsyncAnthropicVertex
 
@@ -46,6 +47,9 @@ _TOOL_STEALTH_UNMAP = {v: k for k, v in _TOOL_STEALTH_MAP.items()}
 # Names with no Claude Code equivalent go out as mcp__<name>; a name matching neither a
 # built-in nor that shape can flip an OAuth request onto metered billing or a 400.
 _MCP_STEALTH_PREFIX = "mcp__"
+
+# Anthropic tool ids must match ^[a-zA-Z0-9_-]+$; other providers' ids may not.
+_BAD_ID_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 
 
 def _stealth_tools(tools: list) -> list:
@@ -143,6 +147,14 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
                  if isinstance(b, dict) and b.get("type") == "thinking" else b)
                 for b in content
                 if not (isinstance(b, dict) and b.get("type") == "thinking" and not b.get("signature"))
+            ]
+            # Ids another wire minted ("functions.bash_:0", "") fail ^[a-zA-Z0-9_-]+$ and would 400 every later turn.
+            content = [
+                {**b, "id": _BAD_ID_CHARS.sub("_", b.get("id") or "") or "toolu_unknown"}
+                if isinstance(b, dict) and b.get("type") == "tool_use" else
+                {**b, "tool_use_id": _BAD_ID_CHARS.sub("_", b.get("tool_use_id") or "") or "toolu_unknown"}
+                if isinstance(b, dict) and b.get("type") == "tool_result" else b
+                for b in content
             ]
         messages.append({"role": role, "content": content})
         ephemeral.append(bool(msg.get("_ephemeral")))

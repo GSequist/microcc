@@ -258,38 +258,44 @@ DOCTOR = (
     "explanation of what was actually wrong.\n"
 )
 
-MESSAGE_SESSION = (
-    "The user ran /message-session to learn about (or use) the "
-    "message_session_ tool — it sends a message to another micro-cc "
-    "session, identified purely by the project_dir it was launched "
-    "against (a live TUI in another terminal, or a headless/batch run — "
-    "past, present, or future). It's a discoverable tool, not always in "
-    "context — call it directly by name (message_session_(action=\"list\") to find "
-    "live sessions, message_session_(action=\"send\", target_project_dir, "
-    "message) to message one) and it loads itself, no need to search_tools "
-    "for it first.\n"
-    "Delivery has two paths, tried in order: (1) live — if a TUI is open "
-    "right now on target_project_dir, it lands as an incoming turn there "
-    "immediately if that session is idle, or queued to run right after "
-    "its current turn if it's busy (including if it's mid-/gui — same "
-    "queue, same eventual delivery, just deferred until it's free). "
-    "(2) durable fallback — if nothing is live there, the message is "
-    "written into that project's inbox instead and picked up "
-    "automatically the next time anyone runs headless/TUI against that "
-    "project_dir, even if that's well after this call returns. Either "
-    "way the call returns immediately — it never blocks waiting for the "
-    "other side to actually read it. Mechanism: "
-    f"{_PKG_DIR}/tools/message_session_.py, backed by "
-    f"{_PKG_DIR}/utils/session_ipc_.py (the live "
-    "socket path) and "
-    f"{_PKG_DIR}/utils/inbox_store_.py (the durable fallback path, "
-    "fcntl-locked since its writers are separate OS processes).\n"
-    "Typical uses: coordinating with a sibling subagent you spawned "
-    "(tell one to message_session_ its findings to another when "
-    "done), or nudging a live session running in another terminal. If "
-    "the user describes an actual message they want sent and to which "
-    "project_dir, just call the tool yourself and report what happened — "
-    "no need to interview them further than that.\n"
+OPTIMIZE = (
+    "The user ran /optimize: get them into the best terminal for micro-cc on this machine, "
+    "installed, configured and launched. You have bash_.\n"
+    f"What the TUI can use (ground truth, read before judging): {_PKG_DIR}/tui_native/detect_images_.py "
+    "(detect_capabilities: inline images need the Kitty graphics protocol and are off under tmux) and "
+    f"{_PKG_DIR}/utils/terminal_setup.py (detect_terminal; Shift+Enter needs the Kitty keyboard protocol or a "
+    "keybinding). Terminals with images + truecolor + hyperlinks + Shift+Enter: Ghostty, kitty, WezTerm, "
+    "iTerm2 3.5+. Windows Terminal, Apple Terminal, VS Code's terminal, GNOME Terminal, Alacritty: no images.\n"
+    "1. Detect, don't assume: uname -a; sw_vers (macOS); /proc/version containing 'microsoft' means WSL; "
+    "TERM_PROGRAM, TERM_PROGRAM_VERSION, TERM, COLORTERM, WT_SESSION, TMUX, SSH_CONNECTION, KITTY_WINDOW_ID. "
+    "Report in a few lines: OS, current terminal, and what works vs. what is missing (images, truecolor, "
+    "Shift+Enter, hyperlinks).\n"
+    "2. Already on a capable terminal: say so, skip to step 4. Under tmux: say images are off there and offer "
+    "to run micro-cc outside it. Over SSH: you can't change the user's local terminal; tell them what to "
+    "install on their own machine and stop.\n"
+    "3. Pick one terminal and say why: macOS → Ghostty (`brew install --cask ghostty`, else the official dmg "
+    "from ghostty.org). Linux desktop → Ghostty from the distro's package/official instructions, else kitty's "
+    "official installer from sw.kovidgoyal.net. WSL → WezTerm on the Windows side (the window is a Windows app; "
+    "Windows Terminal has no image protocol): install through interop with `winget.exe install -e --id "
+    "wez.wezterm`, find the Windows home via `wslpath \"$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d "
+    "'\\r')\"` and write .wezterm.lua there with default_domain set to this distro (`WSL:$WSL_DISTRO_NAME`). "
+    "WezTerm's env doesn't cross into WSL by default, so also set set_environment_variables = {TERM_PROGRAM="
+    "'WezTerm', WSLENV='TERM_PROGRAM'} or micro-cc won't detect it. Native Windows → WezTerm via winget too. "
+    "Only official sources (Homebrew, winget, distro repos, the project's own site); never a random "
+    "curl | sh. Before installing anything, ask_user once with the plan (what, from where, which config file "
+    "you'll write) and let them decline.\n"
+    "4. Configure: match the terminal's background/foreground to ~/.micro-cc/theme.json's bg/fg so there's no "
+    "frame around the TUI, keep a good monospace font (Ghostty and WezTerm bundle JetBrains Mono), and make "
+    "Shift+Enter insert a newline if the terminal doesn't speak the Kitty keyboard protocol natively. Edit the "
+    "existing config if there is one (Ghostty: ~/.config/ghostty/config; kitty: ~/.config/kitty/kitty.conf; "
+    "WezTerm: ~/.wezterm.lua) — append or change only the keys you need, back the file up first, never "
+    "wipe the user's settings.\n"
+    "5. Launch it in {project_dir} running microcc (macOS: `open -na Ghostty --args "
+    "--working-directory=<dir> -e microcc`; WSL: `wezterm.exe start --cwd <dir> -- microcc` via the "
+    "Windows path, or tell them to open it). The conversation is keyed to project_dir, so the new window "
+    "continues this exact history; tell them to /exit this one once the new one is up. If you can't launch "
+    "it, give the exact command to run. Then ask them to confirm images render (any image or chart_) — "
+    "if not, recheck TERM_PROGRAM in the new window against detect_capabilities and fix the config.\n"
 )
 
 PROMPT_BODIES = {
@@ -297,10 +303,10 @@ PROMPT_BODIES = {
     "/new-skill": SKILL,
     "/new-mcp": MCP,
     "/headless": HEADLESS,
-    "/message-session": MESSAGE_SESSION,
     "/skills": SKILLS_INFO,
     "/mcp": MCP_INFO,
     "/doctor": DOCTOR,
+    "/optimize": OPTIMIZE,
 }
 
 

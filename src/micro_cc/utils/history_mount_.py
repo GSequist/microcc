@@ -1,5 +1,4 @@
-from micro_cc.tools.use_tool_ import resolve_call
-from micro_cc.utils.msg_normalize_ import REPLY_THINKING_KEY
+from micro_cc.utils.msg_normalize_ import REPLY_THINKING_KEY, resolve_call
 
 
 def _thinking_row(rows, block):

@@ -17,6 +17,17 @@ from micro_cc.utils.helpers import (
 
 def on_login_picked(app, item: PanelItem) -> None:
     provider = item.value
+    variants = [pid for pid, p in model_catalog.PROVIDERS.items() if p.get("variant_of") == provider]
+    if variants:
+        # e.g. Ollama → Local daemon / Ollama Cloud; picking from the sub-panel lands back here.
+        items = [PanelItem(provider, model_catalog.provider_name(provider), "local daemon")]
+        items += [PanelItem(v, model_catalog.provider_name(v), "hosted, API key") for v in variants]
+        app._option_panel.open(items, on_select=lambda it: _on_provider_picked(app, it.value))
+        return
+    _on_provider_picked(app, provider)
+
+
+def _on_provider_picked(app, provider: str) -> None:
     if model_catalog.PROVIDERS[provider].get("auth") == "oauth":
         # Runs as its own task, not via _login_stage machinery.
         app._safe_task(claude_code_login(app, provider), "OAuth login")
@@ -84,6 +95,7 @@ async def claude_code_login(app, provider: str = "claude-code") -> None:
     finally:
         app._input_mode = "idle"
         app._refresh_status()
+        await app._drain_next_queued()  # anything that arrived during the login (it held the floor) runs now
 
 def handle_login_input(app, query: str) -> None:
     key_name = app._login_stage
@@ -102,6 +114,14 @@ def handle_login_input(app, query: str) -> None:
             app._flash_status(error)
             app._login_values.pop(key_name, None)
             app.prompt.placeholder = model_catalog.login_prompt("OLLAMA_MODEL")
+            return
+
+    if app._login_provider == "ollama-cloud" and key_name == "OLLAMA_CLOUD_MODEL":
+        error = check_ollama(query.strip(), cloud=True)
+        if error:
+            app._flash_status(error)
+            app._login_values.pop(key_name, None)
+            app.prompt.placeholder = model_catalog.login_prompt("OLLAMA_CLOUD_MODEL")
             return
 
     if app._login_provider == "openrouter" and key_name == "OPENROUTER_MODEL":

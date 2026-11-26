@@ -422,7 +422,9 @@ class GuiTests(unittest.TestCase):
             tui=SimpleNamespace(previous_screen=["stale"]),
             _refresh_status=noop, _static_hint_text=noop, request_render=noop, _flash_status=noop,
             _reload_messages_from_disk=reload, _inject_incoming_turn=inject, _drain_next_queued=drain,
+            _current_query_task=None,
         )
+        fake._turn_running = lambda: MicroTui._turn_running(fake)
         asyncio.run(MicroTui._resume_after_gui(fake))
         self.assertEqual(calls, [("shutdown",), ("reload",), ("inject", "w1"), ("inject", "w2")])  # no drain over a live turn
         self.assertEqual(session.STATE["incoming"], [])

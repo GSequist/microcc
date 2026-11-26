@@ -6,6 +6,10 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.139": [
+        "/optimize checks your OS and terminal, then installs and configures the best one (images, colors, Shift+Enter): Ghostty on macOS, WezTerm on WSL/Windows",
+        "Removed /message-session: just ask to message another session and the model does it",
+    ],
     "0.2.136": [
         "Ask for a chart: line, area, scatter, bar, histogram, heatmap and more, drawn right in the terminal",
         "Paste an image into the input with ctrl+v or Cmd+V (TUI)",

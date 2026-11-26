@@ -25,6 +25,7 @@ from micro_cc.utils.msg_store_ import (
     load_msgs,
     rewind_msgs,
 )
+from micro_cc.utils.msg_normalize_ import window_base
 from micro_cc.utils.tokenization_simple import erase_token_stats
 from micro_cc.utils.project_files_ import list_project_files
 from micro_cc.cache import state_store
@@ -40,8 +41,6 @@ COMMANDS = [
     for c in command_registry.COMMANDS
     if c.get("gui", True)
 ]
-
-# Typed-in prompts bypass the palette filter, so enforce gui=False in /api/chat too.
 
 REWIND_LIMIT = 40
 
@@ -154,6 +153,10 @@ async def _refusal_stream(text: str, resync: bool = False):
     yield bridge.sse({"type": "finish", "finishReason": "stop"})
     yield bridge.SSE_DONE
 
+def _gui_typing() -> str:
+    """'typing' while the tab has a draft it touched in the last 5 s (POST /api/typing); the GUI has no mid-turn send."""
+    st = session.STATE
+    return "typing" if st.get("draft") and time.monotonic() - st.get("last_key", 0) < 5 else ""
 
 # ── session / settings ─────────────────────────────────────────────
 
@@ -221,11 +224,21 @@ async def post_settings(request: Request):
     return {"ok": True}
 
 
+# ---- typing pause
+
+@app.post("/api/typing")
+async def post_typing(request: Request):
+    """The tab's draft state, sent throttled while the user types: claude_loop waits at its next safe point."""
+    data = await request.json()
+    session.STATE["draft"] = bool(data.get("draft"))
+    session.STATE["last_key"] = time.monotonic()
+    return {}
+
 # ── history ────────────────────────────────────────────────────────
 
 @app.get("/api/messages")
 async def get_messages():
-    """Disk history; mid-turn, history up to the turn's user message, and `live` tells the tab to replay the rest."""
+    """Disk history (from the last checkpoint on); mid-turn, history up to the turn's user message, and `live` tells the tab to replay the rest."""
     turn = session.STATE["turn"]
     if turn is not None and not turn["done"]:
         return {"messages": turn["ui_base"], "live": True}
@@ -235,8 +248,9 @@ async def get_messages():
 @app.get("/api/rewind")
 async def get_rewind():
     msgs = load_msgs(_project_dir())
+    base = window_base(msgs)  # the index sent back is a row number: rewind_msgs cuts rows
     options = [
-        {"index": i, "label": m["content"].strip().replace("\n", " ")[:100]}
+        {"index": base + i, "label": m["content"].strip().replace("\n", " ")[:100]}
         for i, m in enumerate(msgs)
         if m.get("role") == "user"
         and isinstance(m.get("content"), str)
@@ -252,8 +266,9 @@ async def post_rewind(request: Request):
     data = await request.json()
     project_dir = _project_dir()
     msgs = load_msgs(project_dir)
-    idx = data["index"]
-    rewound_text = msgs[idx].get("content", "") if idx < len(msgs) else ""
+    idx = data["index"]  # a row number: msgs[idx - base]
+    i = idx - window_base(msgs)
+    rewound_text = msgs[i].get("content", "") if 0 <= i < len(msgs) else ""
     remaining = rewind_msgs(project_dir, idx)
     session.STATE["msgs"] = remaining
     return {
@@ -369,7 +384,7 @@ async def post_chat(request: Request):
 
     query = _latest_user_text(messages)
     head, _, rest = query.strip().partition(" ")
-    if head in hidden_prompts.PROMPT_BODIES:
+    if head in hidden_prompts.PROMPT_BODIES and any(c["name"] == head for c in COMMANDS):  # gui=False ones stay literal
         query = hidden_prompts.build(head, rest.strip())  # same hidden turns the TUI pushes
 
     files = data.get("files") or []  # attachments are on disk; name them so the model looks
@@ -425,6 +440,7 @@ async def post_chat(request: Request):
                 model=model,
                 max_tokens=st["trim_budget"],
                 surface="gui",
+                paused=_gui_typing,  # the function: claude_loop polls it while it waits
             )
 
         st["stop"].clear()

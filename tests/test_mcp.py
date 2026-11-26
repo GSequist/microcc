@@ -1,5 +1,5 @@
 """MCP client + OAuth: config shapes, env expansion, a real stdio server (pooled session, sanitized names,
-server-flagged errors), OAuth discovery/client choice/re-auth over httpx.MockTransport, the auth-notice pump."""
+server-flagged errors), OAuth discovery/client choice/re-auth over httpx.MockTransport."""
 
 import asyncio
 import json
@@ -197,22 +197,6 @@ class OAuth(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(mo, "_is_wsl", return_value=False), mock.patch.object(mo.webbrowser, "open") as op:
             self.assertFalse(mo._open_browser("https://as/auth"))
             op.assert_not_called()
-
-
-class Notices(unittest.IsolatedAsyncioTestCase):
-    async def test_pump_yields_auth_url_and_result(self):
-        from micro_cc.claude_loop_ import _with_auth_notices
-
-        async def work():
-            mo._announce("open https://as/auth")
-            await asyncio.sleep(0.01)
-            return 42
-
-        out, events = [], []
-        async for ev in _with_auth_notices(work(), out):
-            events.append(ev)
-        self.assertEqual(events, [{"type": "mcp_auth", "message": "open https://as/auth"}])
-        self.assertEqual(out, [42])
 
 
 if __name__ == "__main__":

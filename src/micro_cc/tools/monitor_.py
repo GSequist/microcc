@@ -14,7 +14,7 @@ from micro_cc.tools.bash_tool import list_background_processes, get_output_tail
 from micro_cc.tools.monitor_watch_ import start_watch, stop_watch, list_watches
 from micro_cc.tools import monitor_poll_ as polls
 from micro_cc.tools import monitor_schedule_ as sched
-from micro_cc.tools.use_tool_ import resolve_call
+from micro_cc.utils.msg_normalize_ import resolve_call
 
 _POLL_TAIL_BYTES = 8192
 

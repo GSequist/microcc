@@ -1,6 +1,7 @@
 """Native-renderer command handlers (same commands as screen_cmds_.py)."""
 
 import asyncio
+import functools
 import os
 import time
 
@@ -162,7 +163,9 @@ async def cmd_rewind(app):
 
 async def cmd_login(app):
     app._input_mode = "login"
-    app._option_panel.open([PanelItem(pid, p["name"]) for pid, p in model_catalog.PROVIDERS.items()], on_select=lambda it: login_ui_.on_login_picked(app, it))
+    # Variants (Ollama Cloud) are offered in a sub-panel once their parent is picked.
+    items = [PanelItem(pid, p["name"]) for pid, p in model_catalog.PROVIDERS.items() if not p.get("variant_of")]
+    app._option_panel.open(items, on_select=lambda it: login_ui_.on_login_picked(app, it))
 
 
 async def cmd_exit(app):
@@ -280,6 +283,27 @@ async def cmd_reload(app):
     await self_reload_ui_.restart_self(app)
 
 
+async def cmd_resume(app):
+    """Continue the run the transcript left unanswered, at most MAX_RESUMES times for the same tail."""
+    from micro_cc.utils.msg_normalize_ import interrupted_run, window_base
+    from micro_cc.utils.msg_store_ import MAX_RESUMES, load_msgs, note_resume
+    app.prompt.clear()
+    if app._input_mode != "idle" or app._turn_running():
+        app._flash_status("~ busy — esc first", seconds=3)
+        return
+    msgs = load_msgs(app._project_dir)
+    if not interrupted_run(msgs):
+        app._flash_status("nothing to resume: the last run finished", seconds=3)
+        return
+    attempt = note_resume(app._project_dir, window_base(msgs) + len(msgs))
+    if attempt > MAX_RESUMES:
+        await app._mount_row({"type": "error", "content": f" resumed {MAX_RESUMES} times without progress — "
+                              "send a new message instead (the same request may be what keeps killing the run)"})
+        return
+    app._input_mode = "query_active"
+    app._current_query_task = app._safe_task(app.do_query(None), "do_query")
+
+
 async def cmd_author(app):
     await app._mount_row({
         "type": "text",
@@ -288,56 +312,17 @@ async def cmd_author(app):
     app.prompt.clear()
 
 
-async def _run_hidden_setup(app, prompt_body: str, extra: str, busy_msg: str):
-    if app._input_mode == "query_active":
-        app._flash_status(busy_msg)
-        app.prompt.clear()
-        return
-    setup_prompt = (
-        "<system-reminder>\n"
-        + prompt_body
-        + (f"They also said: {extra}\n" if extra else "")
-        + "</system-reminder>"
-    )
+async def cmd_hidden_prompt(app, extra: str = "", *, name: str):
+    """Run a prompt-kind slash command as a hidden system-reminder turn."""
     app.prompt.clear()
+    if app._turn_running():
+        app._flash_status(f"~ busy — try {name} again once this finishes")
+        return
     if not any_configured():
-        err = {"type": "error", "content": "No API endpoint configured — run /login"}
-        await app._mount_row(err)
+        await app._mount_row({"type": "error", "content": "No API endpoint configured — run /login"})
         return
     app._input_mode = "query_active"
-    app._current_query_task = app._safe_task(app.do_query(setup_prompt), "setup")  # tracked so Esc can cancel it
-
-
-async def cmd_setup(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.SETUP, extra, "~ busy — try /setup again once this finishes")
-
-
-async def cmd_new_skill(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.SKILL, extra, "~ busy — try /new-skill again once this finishes")
-
-
-async def cmd_new_mcp(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.MCP, extra, "~ busy — try /new-mcp again once this finishes")
-
-
-async def cmd_skills(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.SKILLS_INFO, extra, "~ busy — try /skills again once this finishes")
-
-
-async def cmd_mcp(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.MCP_INFO, extra, "~ busy — try /mcp again once this finishes")
-
-
-async def cmd_headless_mode(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.HEADLESS, extra, "~ busy — try /headless again once this finishes")
-
-
-async def cmd_message_session(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.MESSAGE_SESSION, extra, "~ busy — try /message-session again once this finishes")
-
-
-async def cmd_doctor(app, extra: str = ""):
-    await _run_hidden_setup(app, hidden_prompts.DOCTOR, extra, "~ busy — try /doctor again once this finishes")
+    app._current_query_task = app._safe_task(app.do_query(hidden_prompts.build(name, extra)), name)  # tracked so Esc can cancel it
 
 
 _SUBAGENT_TERMINAL_STATUSES = {"DONE", "FAILED", "PAUSED"}
@@ -359,7 +344,7 @@ async def cmd_gui(app):
         app._flash_status(f"> already running at {app._gui_url}")
         return
 
-    if app._input_mode == "query_active":
+    if app._turn_running():
         app._flash_status("~ busy — try /gui again once this finishes")
         return
 
@@ -482,16 +467,7 @@ ARG_COMMANDS = {
 }
 
 
-PREFIX_COMMANDS = {
-    "/setup": cmd_setup,
-    "/new-skill": cmd_new_skill,
-    "/new-mcp": cmd_new_mcp,
-    "/skills": cmd_skills,
-    "/mcp": cmd_mcp,
-    "/headless": cmd_headless_mode,
-    "/message-session": cmd_message_session,
-    "/doctor": cmd_doctor,
-}
+PREFIX_COMMANDS = {name: functools.partial(cmd_hidden_prompt, name=name) for name in hidden_prompts.PROMPT_BODIES}
 
 
 SLASH_COMMANDS = {
@@ -509,6 +485,7 @@ SLASH_COMMANDS = {
     "/update": cmd_update,
     "/reload": cmd_reload,
     "/author": cmd_author,
+    "/resume": cmd_resume,
     "/gui": cmd_gui,
     **ARG_COMMANDS,
 }

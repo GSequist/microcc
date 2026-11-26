@@ -6,6 +6,7 @@ _sessions_table_ready = False
 _messages_table_ready = False
 _memory_table_ready = False
 _settings_table_ready = False
+_checkpoints_table_ready = False
 
 
 def _ensure_sessions_table(conn) -> None:
@@ -103,8 +104,30 @@ def _ensure_settings_table(conn) -> None:
     _settings_table_ready = True
 
 
+def _ensure_checkpoints_table(conn) -> None:
+    # Every fold, oldest first: a rewind past the current checkpoint restores the newest one before the cut.
+    global _checkpoints_table_ready
+    if _checkpoints_table_ready:
+        return
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS micro_cc_checkpoints (
+                id BIGSERIAL PRIMARY KEY,
+                project_hash TEXT NOT NULL REFERENCES micro_cc_sessions(project_hash) ON DELETE CASCADE,
+                as_of_index BIGINT NOT NULL,
+                checkpoint JSONB NOT NULL
+            )
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS micro_cc_checkpoints_project_hash_id_idx
+            ON micro_cc_checkpoints (project_hash, id)
+        """)
+    _checkpoints_table_ready = True
+
+
 def ensure_all(conn) -> None:
     _ensure_sessions_table(conn)
     _ensure_messages_table(conn)
+    _ensure_checkpoints_table(conn)
     _ensure_memory_table(conn)
     _ensure_settings_table(conn)

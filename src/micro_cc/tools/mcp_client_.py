@@ -455,7 +455,7 @@ async def call_mcp_tool(server_url: str, tool_name: str, arguments: dict, header
                         entry: dict = None, project_dir: str = "") -> str:
     """Execute a tool call on the MCP server. Returns result as string. With `entry`, auth headers are
     re-resolved per call so refreshed tokens apply without reloading the server; an OAuth bearer the
-    server rejects triggers one refresh/re-login and a retry."""
+    server rejects triggers one refresh and a retry."""
     async def _call(h):
         async with _session(server_url, h, entry, project_dir) as session:
             return _format_result(await session.call_tool(tool_name, arguments))
@@ -463,7 +463,7 @@ async def call_mcp_tool(server_url: str, tool_name: str, arguments: dict, header
     timeout = (entry or {}).get("timeout") or CALL_TIMEOUT
     try:
         if entry:
-            headers = await _auth_headers(entry, project_dir) or None   # may block on OAuth login (own timeout)
+            headers = await _auth_headers(entry, project_dir) or None
         try:
             return await _guarded(_call(headers), timeout)
         except Exception as e:
@@ -474,12 +474,12 @@ async def call_mcp_tool(server_url: str, tool_name: str, arguments: dict, header
     except Exception as e:
         from micro_cc.tools.mcp_oauth import AuthExpired
         if isinstance(e, AuthExpired):
-            raise  # unattended caller decides (only raised when mcp_oauth.UNATTENDED is set)
+            raise  # the caller decides: the loop reports it to the model, a poll stops
         hint = ""
         if entry and _auth_failed(e):
             hint = (" — auth rejected (token likely expired). Tokens are re-read from .env / the OAuth store on every "
                     "call, so no reload is needed: refresh the token (update the env var in ~/.micro-cc/.env or the "
-                    "project .env; OAuth servers refresh or re-login automatically) and retry the call.")
+                    "project .env; for an OAuth server ask the user to run /mcp-login) and retry the call.")
         return f"MCP tool error: {e}{hint}"
 
 

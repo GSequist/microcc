@@ -61,6 +61,7 @@ function PureMultimodalInput({
   messages,
   setMessages,
   onCommand,
+  listening,
 }: {
   chatId: string;
   sendMessage: UseChatHelpers<UIMessage>['sendMessage'];
@@ -69,8 +70,22 @@ function PureMultimodalInput({
   messages: Array<UIMessage>;
   setMessages: UseChatHelpers<UIMessage>['setMessages'];
   onCommand: (name: string, args: string) => void;
+  listening: boolean;
 }) {
   const [input, setInput] = useState('');
+  // Mid-turn typing tells the server, at most once a second, so claude_loop can wait (server.py /api/typing).
+  const typingPostedAt = useRef(0);
+  const postTyping = (value: string) => {
+    const now = Date.now();
+    const draft = value.trim().length > 0;
+    if (draft && now - typingPostedAt.current < 1000) return;
+    typingPostedAt.current = draft ? now : 0;
+    fetch('/api/typing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draft }),
+    }).catch(() => {}); // best effort: a lost post only means Claude doesn't wait
+  };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { width } = useWindowSize();
   const t = getCopy();
@@ -179,6 +194,7 @@ function PureMultimodalInput({
     const cursorPos = event.target.selectionStart;
     setInput(value);
     adjustHeight();
+    if (status === 'submitted' || status === 'streaming') postTyping(value);
 
     let dropdownShouldBeOpen = isFileDropdownOpen;
     let currentAtPosition = atSymbolPosition;
@@ -622,6 +638,7 @@ function PureMultimodalInput({
             'rounded-3xl': !shouldExpand,
             'rounded-2xl': shouldExpand,
             'placeholder:text-[var(--hint-color)] placeholder:transition-colors placeholder:duration-1000': isHintPlaceholder,
+            'ring-2 ring-amber-500/70 animate-pulse': listening, // claude_loop is waiting for you to finish typing
           }
         )}
         rows={1}
@@ -652,6 +669,7 @@ export const MultimodalInput = memo(PureMultimodalInput, (prevProps, nextProps) 
   // this meant the dropdown/Enter path kept calling a closure frozen on
   // commands=[] forever, so every command silently no-opped.
   if (prevProps.onCommand !== nextProps.onCommand) return false;
+  if (prevProps.listening !== nextProps.listening) return false;
   return true;
 });
 

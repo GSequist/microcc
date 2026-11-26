@@ -2,6 +2,7 @@
 
 import base64
 import io
+import time
 from math import ceil
 
 from rich.console import Console
@@ -10,7 +11,9 @@ from PIL import Image as PILImage
 
 from micro_cc import mods_
 from micro_cc.tui_native.md_render_ import render_md, rich_theme
-from micro_cc.utils import subagent_notice_
+from micro_cc.utils import subagent_notice_, theme_store_
+from micro_cc.tui_native.theme_ import _mix
+from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.renderers_ import render_msg
 from micro_cc.tui_native.detect_images_ import (
@@ -244,9 +247,20 @@ class HRule:
     def __init__(self, char: str | None = None, dim: bool = True):
         self._char = char or glyph("rule")
         self._dim = dim
+        self.color = ""   # "#rrggbb" while highlighted; "" = default
+        self.label = ""   # text over the line's right end while highlighted
 
     def render(self, width: int) -> list[str]:
         line = self._char * max(0, width)
+        if self.label and width > len(self.label) + 4:
+            left = width - len(self.label) - 2  # right-aligned, two rule chars after it
+            line = line[:left] + self.label + line[left + len(self.label):]
+        if self.color:  # listening: a bright band sweeps along the rule (redrawn by the busy-turn render loop)
+            band = 8
+            pos = int(time.monotonic() / 0.02) % (width + 2 * band) - band
+            dim = theme_store_.get("banner_dim")
+            return ["".join(_hex_fg(_mix(dim, self.color, max(0, 1 - abs(i - pos) / band))) + ch
+                            for i, ch in enumerate(line)) + "\x1b[0m"]
         return [f"\x1b[2m{line}\x1b[0m" if self._dim else line]
 
     def invalidate(self) -> None:

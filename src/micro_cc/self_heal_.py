@@ -42,8 +42,10 @@ def _load_all() -> dict:
 def _write_all(data: dict) -> None:
     try:
         os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
-        with open(_STATE_PATH, "w") as f:
+        tmp = f"{_STATE_PATH}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
             json.dump(data, f)
+        os.replace(tmp, _STATE_PATH)  # a crash mid-write never leaves torn JSON (that would reset the attempt count)
     except OSError:
         pass
 
@@ -177,6 +179,12 @@ def _start_catalog_refresh() -> None:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--relink":  # microcc --relink OLD_PATH [NEW_PATH, default cwd]
+        if len(sys.argv) not in (3, 4):
+            sys.exit("usage: microcc --relink OLD_PATH [NEW_PATH]")
+        from micro_cc.utils.msg_store_ import relink
+        print(relink(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else os.getcwd()))
+        sys.exit(0)
     project_dir = _project_dir_from_argv()
     entry = _entry(project_dir)
     attempts = int(entry.get("attempts", 0))

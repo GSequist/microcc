@@ -134,12 +134,12 @@ def detect_cache_miss(usage: dict, model: str) -> dict | None:
     }
 
 
-CHARS_PER_TOKEN = 3
+CHARS_PER_TOKEN = 2.5  # providers differ; JSON/non-English runs ~2.3, so stay below 3
 
 
 def _approx_tokens(text: str) -> int:
-    """Estimate tokens (char_count / 3)."""
-    return len(text) // CHARS_PER_TOKEN
+    """Estimate tokens (char_count / CHARS_PER_TOKEN)."""
+    return int(len(text) / CHARS_PER_TOKEN)
 
 
 def _cap_user_msg(msg: dict, cap: int) -> None:
@@ -151,7 +151,7 @@ def _cap_user_msg(msg: dict, cap: int) -> None:
         return
     if _approx_tokens(content) <= cap:
         return
-    msg["content"] = content[: cap * CHARS_PER_TOKEN] + "\n\n[... truncated ...]"
+    msg["content"] = content[: int(cap * CHARS_PER_TOKEN)] + "\n\n[... truncated ...]"
 
 
 _IMAGE_TOKEN_ESTIMATE = 1500
@@ -256,7 +256,7 @@ def token_cutter(
             else "[earlier conversation history was trimmed; no summary was captured for it]"
         )
         recovery_note = (
-            f"The {start_index} messages this summary was folded from are still "
+            "The messages this summary was folded from are still "
             "fully preserved, not lost — call search_history_(query=...) any time "
             "you need an exact quote, error message, file path, or tool output "
             "from before this summary instead of relying on its paraphrase."

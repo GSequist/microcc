@@ -33,7 +33,8 @@ Toolkit: `scripts/wiki.py` in this skill folder (stdlib only). `init` copies it 
    - `wiki.py place` copies docs into the tree (idempotent, sha-checked, handles name collisions, also moves docs whose bucket changed).
 
 **5. index + verify + finish**
-   - Cross-cutting people/orgs/projects that appear in 3+ docs: write `_entities/<name>.md` (heading + 1-2 lines + links to the docs' `lib_path`).
+   - Cross-cutting people/orgs/projects that appear in 3+ docs: write `_entities/<name>.md` (heading + 1-2 lines + relative links such as `../contracts/msa.txt` to the docs).
+   - `wiki.py lint` (advisory): fix mechanical findings (entity aliases, tag variants, missing `_entities` pages, weak summaries); for candidates (near-identical entities, possible versions) read the docs, decide, log. Re-`ingest` corrected fields.
    - `wiki.py index` regenerates every `_INDEX.md`, the README tree and stats. `wiki.py finish` runs `verify` (missing files, sha mismatch, files not in manifest, stale indexes, unapproved taxonomy) and only then flips line 1 to `BUILD STATUS: COMPLETE`.
    - Fix errors, treat warnings (oversized folder, `_inbox` backlog) as proposals to the user.
 

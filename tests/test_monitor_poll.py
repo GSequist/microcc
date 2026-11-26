@@ -158,20 +158,17 @@ class Watches(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.load(self.pd)["watches"], {})
 
 
-class UnattendedOAuth(unittest.IsolatedAsyncioTestCase):
+class NoImplicitOAuth(unittest.IsolatedAsyncioTestCase):
     async def test_dead_refresh_raises_instead_of_login(self):
         url = "https://mcp.example/mcp"
         mcp_oauth._save(url, access_token="t", expires_at=1, refresh_token=None)
 
         async def no_login(*a, **k):
-            raise AssertionError("login must not run unattended")
+            raise AssertionError("only /mcp-login may open a browser login")
         with patch.object(mcp_oauth, "login", no_login):
-            tok = mcp_oauth.UNATTENDED.set(True)
-            try:
-                with self.assertRaises(mcp_oauth.AuthExpired):
-                    await mcp_oauth.oauth_headers(url)
-            finally:
-                mcp_oauth.UNATTENDED.reset(tok)
+            with self.assertRaises(mcp_oauth.AuthExpired) as cm:
+                await mcp_oauth.oauth_headers(url)
+        self.assertIn("/mcp-login", str(cm.exception))
 
     async def test_poll_stops_on_auth_expired(self):
         pd = tempfile.mkdtemp()
@@ -200,6 +197,8 @@ class QueueMerge(unittest.IsolatedAsyncioTestCase):
 
         class Fake:
             _input_mode = "query_active"
+            _current_query_task = None
+            _turn_running = MicroTui._turn_running
             _queue = deque()
             _msg_rows = []
             message_list = Rows()

@@ -33,7 +33,8 @@ def applied(msgs: list) -> dict | None:
             continue
         if HEAD_KEY in m:
             state = dict(m[HEAD_KEY])
-        elif PATCH_KEY in m and state is not None:
+        # Not elif: a loaded window's first row carries the head injected for the rows before it AND its own patch.
+        if PATCH_KEY in m and state is not None:
             state = _apply(state, m[PATCH_KEY])
     return state
 
@@ -74,7 +75,7 @@ def head(msgs: list, window: list) -> dict:
             continue
         if HEAD_KEY in m:
             state = dict(m[HEAD_KEY])
-        elif PATCH_KEY in m and fold > 0:
+        if PATCH_KEY in m and fold > 0:
             state = _apply(state, m[PATCH_KEY])
             fold -= 1
     return state

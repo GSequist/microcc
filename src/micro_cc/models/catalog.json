@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "default_model": "sonnet-5.5",
-  "routing": ["ollama", "claude-code", "anthropic", "foundry", "litellm", "openrouter", "openai", "bedrock", "vertex", "azure", "groq", "deepseek", "xai", "together", "fireworks"],
+  "routing": ["ollama", "ollama-cloud", "claude-code", "anthropic", "foundry", "litellm", "openrouter", "openai", "bedrock", "vertex", "azure", "groq", "deepseek", "xai", "together", "fireworks"],
   "login_optional": {
     "SERPAPI_KEY": "SERPAPI_KEY — optional, Enter to skip"
   },
@@ -242,9 +242,27 @@
       "model_env": "OLLAMA_MODEL",
       "login": {
         "OLLAMA_BASE_URL": "Ollama daemon URL.\nRequires the Ollama CLI + daemon running locally:\n  brew install ollama && brew services start ollama\nEnter for default: http://localhost:11434/v1\n(only change this if Ollama runs on another host/port)",
-        "OLLAMA_MODEL": "Model tag to use.\nLocal: pull first with `ollama pull <tag>`, e.g. qwen3:14b\n  Browse sizes/tags per model at ollama.com/library\n  See what you've already pulled: `ollama list`\nCloud (huge models, run on Ollama's servers not your machine):\n  tag ends in :cloud, e.g. kimi-k2.7-code:cloud\n  still needs `ollama pull <tag>:cloud` once, plus `ollama signin`\n  browse at ollama.com/search",
+        "OLLAMA_MODEL": "Model tag to use.\nPull first with `ollama pull <tag>`, e.g. qwen3:14b\n  Browse sizes/tags per model at ollama.com/library\n  See what you've already pulled: `ollama list`\nFor cloud models without the local daemon, pick Ollama Cloud in /login",
         "OLLAMA_NUM_CTX": "Context window, in tokens — this is what sizes the KV cache.\nEnter for default: 32768\nmicro-cc reserves ~6000 tokens off this for system prompt/tools/\n  dynamic context, then MAX_OUTPUT below, then whatever's left goes\n  to conversation history\nStay above MAX_OUTPUT + ~8000 or history trimming hits its 2000-\n  token floor: history gets crushed and totals can still exceed\n  this window, which Ollama truncates silently rather than erroring\nLower it (e.g. 8192) only if the model doesn't fit your RAM at\n  full context, and drop MAX_OUTPUT to match",
         "OLLAMA_MAX_OUTPUT": "Max tokens generated per response.\nEnter for default: 4096\nComes out of NUM_CTX above, on top of the ~6000-token reserve for\n  system prompt/tools/dynamic context — a bigger cap here leaves\n  less room for conversation history\nIf NUM_CTX - MAX_OUTPUT < ~8000, history trimming hits its floor"
+      },
+      "first_event_timeout": 180,
+      "compat": {
+        "reasoning": "ollama"
+      }
+    },
+    "ollama-cloud": {
+      "name": "Ollama Cloud",
+      "variant_of": "ollama",
+      "api": "openai-chat",
+      "requires": ["OLLAMA_API_KEY"],
+      "base_url": "https://ollama.com/v1",
+      "api_key_env": "OLLAMA_API_KEY",
+      "free_text": true,
+      "model_env": "OLLAMA_CLOUD_MODEL",
+      "login": {
+        "OLLAMA_API_KEY": "Paste OLLAMA_API_KEY (ollama.com/settings/keys)\nRuns on Ollama's servers — no local daemon or pull needed",
+        "OLLAMA_CLOUD_MODEL": "Cloud model tag, no :cloud suffix, e.g. gpt-oss:120b\n  browse at ollama.com/search?c=cloud"
       },
       "first_event_timeout": 180,
       "compat": {

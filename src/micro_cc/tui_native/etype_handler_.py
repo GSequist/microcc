@@ -32,14 +32,6 @@ async def handle_error(app, event, container, tool_call_rows, approval_rows):
     app._scroll_to_bottom()
 
 
-async def handle_mcp_auth(app, event, container, tool_call_rows, approval_rows):
-    """MCP OAuth login prompt: show the auth URL inline (no browser on WSL/SSH, or as a fallback)."""
-    row = {"type": "mcp_auth", "content": event.get("message", "")}
-    app._msg_rows.append(row)
-    container.add(MessageRow(row))
-    app._scroll_to_bottom()
-
-
 async def handle_turn_reset(app, event, container, tool_call_rows, approval_rows):
     """Discarded partial turn: drop its streamed rows (trailing text/thinking) so the replay isn't doubled."""
     if app._streaming is not None:
@@ -125,6 +117,7 @@ async def handle_turn_boundary(app, event, container, tool_call_rows, approval_r
             app._msg_rows.remove(next_msg)
         await app._mount_row({"type": "user", "content": next_q})
         app._loop_msgs.append({"role": "user", "content": next_q})
+    app._user_sent_mid_turn = False
     store_msgs(app._project_dir, app._loop_msgs)
 
 
@@ -171,6 +164,11 @@ async def handle_approval_request(app, event, container, tool_call_rows, approva
     app._input_mode = "query_active"
     approval_ui_.hide(app)
 
+async def handle_listening_to_user_typing(app, event, container, tool_call_rows, approval_rows):
+    on = event["on"]
+    app.top_rule.color = app.bottom_rule.color = theme_store_.get("accent") if on else ""
+    app.top_rule.label = " listening · finish typing, I'll wait " if on else ""
+    app.request_render()
 
 async def handle_question_asked(app, event, container, tool_call_rows, approval_rows):
     app._input_mode = "question_asked"
@@ -215,10 +213,10 @@ ETYPES = {
     "done": handle_done,
     "error": handle_error,
     "turn_reset": handle_turn_reset,
-    "mcp_auth": handle_mcp_auth,
     "text_delta": handle_text_delta,
     "tool_use_start": handle_tool_use_start,
     "thinking_delta": handle_thinking_delta,
+    "listening": handle_listening_to_user_typing,
     "approval_request": handle_approval_request,
     "question_asked": handle_question_asked,
     "turn_boundary": handle_turn_boundary,

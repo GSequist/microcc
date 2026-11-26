@@ -96,26 +96,21 @@ async def _run_shell(command: str, project_dir: str) -> str:
     return out[:OUTPUT_CAP].decode("utf-8", "replace")
 
 
-async def _run_mcp(rec: dict, project_dir: str, unattended: bool) -> str:
-    from micro_cc.tools import mcp_oauth
+async def _run_mcp(rec: dict, project_dir: str) -> str:
     from micro_cc.tools.mcp_client_ import call_mcp_tool, _server_key
     from micro_cc.tools.search_tool_ import get_effective_mcp_catalog
     entry = get_effective_mcp_catalog(project_dir).get(rec["mcp_server"])
     if entry is None:
         raise RuntimeError(f"MCP server '{rec['mcp_server']}' is no longer configured")
-    token = mcp_oauth.UNATTENDED.set(unattended)
-    try:
-        out = await call_mcp_tool(_server_key(entry["server"]), rec["mcp_remote"], rec.get("mcp_args") or {},
-                                  entry=entry, project_dir=project_dir)
-    finally:
-        mcp_oauth.UNATTENDED.reset(token)
+    out = await call_mcp_tool(_server_key(entry["server"]), rec["mcp_remote"], rec.get("mcp_args") or {},
+                              entry=entry, project_dir=project_dir)
     if out.startswith("MCP tool error"):
         raise RuntimeError(out[:400])
     return out
 
 
-async def probe(rec: dict, project_dir: str, unattended: bool = True) -> list[tuple[str, str]]:
-    out = await (_run_mcp(rec, project_dir, unattended) if rec.get("mcp_server")
+async def probe(rec: dict, project_dir: str) -> list[tuple[str, str]]:
+    out = await (_run_mcp(rec, project_dir) if rec.get("mcp_server")
                  else _run_shell(rec["command"], project_dir))
     return extract_items(out, rec.get("key"))
 
@@ -252,7 +247,7 @@ async def start_poll(project_dir: str, *, description: str, every: int, command:
     else:
         rec["command"] = command
     try:
-        items = await probe(rec, project_dir, unattended=False)  # user is here: an OAuth login may prompt
+        items = await probe(rec, project_dir)
     except Exception as e:
         return f"Error: first probe failed, poll not started: {e}"
     rec["seen"] = list(dict.fromkeys(_h(k) for k, _ in items))[-SEEN_CAP:]

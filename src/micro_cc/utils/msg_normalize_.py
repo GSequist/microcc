@@ -6,10 +6,17 @@ import time
 from micro_cc.utils.system_prompt_ import HEAD_KEY, PATCH_KEY
 from micro_cc.utils.tool_safety_ import is_read_only
 
+DISPATCHER = "use_tool_"  # the wrapper tool: use_tool_(name, args) calls a tool loaded with search_tools
+WINDOW_KEY = "_row"  # in memory on msgs[0] only: its absolute row number (load_msgs starts at the checkpoint)
+EPOCH_KEY = "_epoch"  # in memory on msgs[0]: the rewind count of the project when load_msgs read this list (never stored)
+INJECTED_HEAD_KEY = "_head_injected"
+# Stands in for a stored row that is not a valid message, so a list of rows keeps one entry per row number.
+UNREADABLE_ROW = {"role": "user", "content": "[a stored history row here could not be read]"}  # in memory on msgs[0]: its system head came from the checkpoint, never stored
 REPLY_THINKING_KEY = "_thinking"  # a final reply's thinking blocks; client.drop_foreign_thinking turns them back into content
 
-# Row metadata kept through store/load (wires read only role and content): system prompt versioning, reply thinking.
-_SYSTEM_KEYS = (HEAD_KEY, PATCH_KEY, REPLY_THINKING_KEY)
+# Row metadata kept through store/load (wires read only role and content): system prompt versioning, reply thinking,
+# and _ephemeral (a harness nudge, not the user: no cache breakpoint on it, never the request the gate judges).
+_SYSTEM_KEYS = (HEAD_KEY, PATCH_KEY, REPLY_THINKING_KEY, "_ephemeral")
 
 
 def log_dropped_message(source: str, project_dir: str, count: int) -> None:
@@ -44,7 +51,7 @@ def normalize_message(msg: dict) -> dict:
     """JSON-safe {role, ts, content}: keeps thinking blocks (thinking, signature, id), replaces images with a placeholder."""
     normalized = {
         "role": msg.get("role"),
-        "ts": datetime.datetime.now().isoformat(),
+        "ts": msg.get("ts") or datetime.datetime.now().isoformat(),  # a rewrite keeps the original time
     }
 
     content = msg.get("content")
@@ -94,12 +101,61 @@ def normalize_message(msg: dict) -> dict:
             normalized["content"] = normalized["content"][0]["text"]
 
     for key in _SYSTEM_KEYS:
-        if key in msg:
+        if key in msg and not (key == HEAD_KEY and msg.get(INJECTED_HEAD_KEY)):
             normalized[key] = msg[key]
     return normalized
 
 
 _VALID_ROLES = {"user", "assistant"}
+
+
+def window_base(msgs: list) -> int:
+    """Absolute row number of msgs[0]: 0 for a whole transcript, the checkpoint's row for a loaded window."""
+    return msgs[0].get(WINDOW_KEY, 0) if msgs else 0
+
+
+_SEARCH_SNIPPET_RADIUS = 160  # chars of context kept on each side of a match
+
+
+def flatten_content_for_search(content) -> str:
+    """Text of a message's content (text, thinking, tool_use input, tool_result) without image bytes."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            parts.append(block.get("text", ""))
+        elif btype == "thinking":
+            parts.append(block.get("thinking", ""))
+        elif btype == "tool_use":
+            parts.append(f"{block.get('name', '')} {json.dumps(block.get('input', {}))}")
+        elif btype == "tool_result":
+            inner = block.get("content", "")
+            parts.append(inner if isinstance(inner, str) else flatten_content_for_search(inner))
+    return "\n".join(p for p in parts if p)
+
+
+def snippet(text: str, query: str) -> str:
+    """A window of text around the first case-insensitive hit of query."""
+    low = text.lower()
+    i = low.find(query.lower())
+    if i == -1:
+        return text[: _SEARCH_SNIPPET_RADIUS * 2]
+    start = max(0, i - _SEARCH_SNIPPET_RADIUS)
+    end = min(len(text), i + len(query) + _SEARCH_SNIPPET_RADIUS)
+    return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+
+def interrupted_run(msgs: list) -> bool:
+    """True when the transcript ends on a user turn the model never answered: a run died before its final reply."""
+    last = msgs[-1] if msgs else None
+    return isinstance(last, dict) and last.get("role") == "user" and PATCH_KEY not in last
 
 
 def is_valid_message(msg) -> bool:
@@ -128,10 +184,24 @@ def reconstruct_message(normalized: dict) -> dict:
     return msg
 
 
+def resolve_call(block) -> tuple[str, dict]:
+    """(name, args) of the tool a tool_use really calls: use_tool_'s inner call, else the block itself. Dict or object."""
+    get = block.get if isinstance(block, dict) else lambda k: getattr(block, k, None)
+    name, args = get("name"), get("input") or {}
+    if name != DISPATCHER:
+        return name, args
+    inner = args.get("name") if isinstance(args, dict) else None
+    inner_args = args.get("args") if isinstance(args, dict) else None
+    if isinstance(inner, str) and inner and isinstance(inner_args, dict):
+        return inner, inner_args
+    return DISPATCHER, {}
+
+
 REPAIR_RESULT_TEXT = (
-    "No result recorded — the run ended (process killed, crashed, or the turn "
+    "Interrupted: no result recorded. The run ended (process killed, crashed, or the turn "
     "was interrupted) before this tool finished."
 )
+_OLD_REPAIR_PREFIX = "No result recorded — the run ended"  # the wording rows written before 0.2.138 carry
 
 _READ_ONLY_NOTE = "It is read-only: call it again if you still need the result."
 _MAY_HAVE_RUN_NOTE = (
@@ -141,11 +211,12 @@ _MAY_HAVE_RUN_NOTE = (
 _ARGS_SHOWN = 120
 
 
-def _interrupted_text(block: dict) -> str:
-    """REPAIR_RESULT_TEXT plus the call's name and args and how to treat it."""
-    from micro_cc.tools.use_tool_ import resolve_call  # lazy: utils must not import tools at load
-
+def interrupted_text(block, started: bool = True) -> str:
+    """Result text for a call that has no result: what it was and how to treat it. started=False: it never ran.
+    The one wording for every path: a cancelled turn, a killed headless run, a crash repaired at load."""
     name, args = resolve_call(block)
+    if not started:
+        return f"Not run: the turn ended before {name or 'this tool'} started."
     if not name:
         return REPAIR_RESULT_TEXT
     try:
@@ -160,8 +231,6 @@ def _interrupted_text(block: dict) -> str:
 
 def cut_short_calls(msgs: list) -> list:
     """Inner names of the calls the repair answered at the tail of msgs (a run cut short), else []."""
-    from micro_cc.tools.use_tool_ import resolve_call
-
     if len(msgs) < 2:
         return []
     last, prev = msgs[-1], msgs[-2]
@@ -174,7 +243,7 @@ def cut_short_calls(msgs: list) -> list:
         return []
     cut = {
         b.get("tool_use_id") for b in last_content
-        if isinstance(b.get("content"), str) and b["content"].startswith(REPAIR_RESULT_TEXT)
+        if isinstance(b.get("content"), str) and b["content"].startswith((REPAIR_RESULT_TEXT, _OLD_REPAIR_PREFIX))
     }
     return [
         resolve_call(b)[0] for b in prev_content
@@ -182,59 +251,103 @@ def cut_short_calls(msgs: list) -> list:
     ]
 
 
-def repair_dangling_tool_use(msgs: list) -> list:
-    """Answer every assistant tool_use that has no tool_result. A dangling last message gets a new tail message; a mid-history one is merged into the next user message so positions stay put. Load-time only."""
+DROPPED_RESULT_TEXT = "[a duplicate or orphaned tool result was dropped here]"
+DROPPED_CALL_TEXT = "[a duplicate tool call was dropped here]"
+
+
+def repair_dangling_tool_use(msgs: list, inflight: dict | None = None, project_dir: str = "") -> list:
+    """Pair every tool call with exactly one result, in the first user row after it. Load-time only; never adds a row
+    mid-history or removes one (rows are numbered): a row emptied by dropping becomes a placeholder text.
+    - a call id seen before (a duplicated row) is dropped
+    - the first result per call found in the user rows after it is kept, moved to the first of them; every other
+      tool_result (duplicate, or answering no call of the row before) is dropped
+    - a call with no result gets one: at the tail a new user row, else merged into the next user row, else (followed
+      by an assistant row) the call turns into text. inflight is the sidecar of the batch a crash cut off
+      ({id: {started, result?}}): a call it shows finished gets its real result, started is "interrupted", missing never ran."""
+    is_result = lambda b: isinstance(b, dict) and b.get("type") == "tool_result"
     repaired = []
-    skip_next = False
-    for i, msg in enumerate(msgs):
-        if skip_next:
-            skip_next = False
-            continue
-        repaired.append(msg)
+    seen_calls = set()
+    dropped = 0
+    i = 0
+    while i < len(msgs):
+        msg = msgs[i]
         content = msg.get("content")
+        if msg.get("role") == "user" and isinstance(content, list) and any(is_result(b) for b in content):
+            # A user row not after a call row (the window's first row, or after a text reply): its results answer nothing.
+            kept = [b for b in content if not is_result(b)]
+            dropped += len(content) - len(kept) if i else 0  # row 0 of a window: its call is before the window
+            repaired.append({**msg, "content": kept or DROPPED_RESULT_TEXT})
+            i += 1
+            continue
         if msg.get("role") != "assistant" or not isinstance(content, list):
+            repaired.append(msg)
+            i += 1
             continue
 
-        tool_use_ids = [
-            b["id"] for b in content
-            if isinstance(b, dict) and b.get("type") == "tool_use"
-        ]
-        if not tool_use_ids:
-            continue
+        uses = {}  # id → call, in order
+        kept = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "tool_use":
+                if b.get("id") in seen_calls or b.get("id") in uses:
+                    dropped += 1
+                    continue
+                uses[b.get("id")] = b
+            kept.append(b)
+        seen_calls.update(uses)
+        repaired.append({**msg, "content": kept or DROPPED_CALL_TEXT} if len(kept) != len(content) else msg)
 
-        next_msg = msgs[i + 1] if i + 1 < len(msgs) else None
-        next_content = next_msg.get("content") if next_msg else None
-        answered_ids = set()
-        if next_msg and next_msg.get("role") == "user" and isinstance(next_content, list):
-            answered_ids = {
-                b.get("tool_use_id") for b in next_content
-                if isinstance(b, dict) and b.get("type") == "tool_result"
-            }
+        # The user rows after this call row: take the first result per call, strip every result from them.
+        found = {}
+        run = []
+        j = i + 1
+        while j < len(msgs) and msgs[j].get("role") == "user":
+            row, row_content = msgs[j], msgs[j].get("content")
+            if isinstance(row_content, list) and any(is_result(b) for b in row_content):
+                for b in row_content:
+                    if is_result(b) and b.get("tool_use_id") in uses and b.get("tool_use_id") not in found:
+                        found[b.get("tool_use_id")] = b
+                    elif is_result(b):
+                        dropped += 1
+                row = {**row, "content": [b for b in row_content if not is_result(b)]}
+            run.append(row)
+            j += 1
 
-        missing = [tid for tid in tool_use_ids if tid not in answered_ids]
-        if not missing:
-            continue
-        uses = {b["id"]: b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"}
-        synthetic = [
-            {
-                "type": "tool_result",
-                "tool_use_id": tid,
-                "content": _interrupted_text(uses[tid]),
-                "is_error": True,
-            }
-            for tid in missing
-        ]
-        if next_msg is not None and next_msg.get("role") == "user":
-            if isinstance(next_content, list):
-                merged_content = synthetic + list(next_content)
+        missing = [tid for tid in uses if tid not in found]
+        # The sidecar belongs to this row only if it recorded one of its calls.
+        batch = inflight if inflight and any(tid in inflight for tid in missing) else None
+        results = []
+        for tid in uses:
+            rec = batch.get(tid) if batch else None
+            if tid in found:
+                results.append(found[tid])
+            elif rec and "result" in rec:
+                results.append({"type": "tool_result", "tool_use_id": tid, "content": rec["result"]})
             else:
-                merged_content = synthetic + [{"type": "text", "text": next_content or ""}]
-            repaired.append({**next_msg, "content": merged_content})
-            skip_next = True
-        else:
-            repaired.append({
-                "role": "user",
-                "ts": msg.get("ts") or datetime.datetime.now().isoformat(),
-                "content": synthetic,
-            })
+                # Without a sidecar it is unknown whether the call started, so assume it may have.
+                started = rec is not None or batch is None
+                results.append({"type": "tool_result", "tool_use_id": tid,
+                                "content": interrupted_text(uses[tid], started), "is_error": True})
+
+        for k, row in enumerate(run):
+            row_content = row.get("content")
+            if k == 0 and results:
+                rest = row_content if isinstance(row_content, list) else [{"type": "text", "text": row_content or ""}]
+                row = {**row, "content": results + rest}
+            elif isinstance(row_content, list) and not row_content:
+                row = {**row, "content": DROPPED_RESULT_TEXT}
+            repaired.append(row)
+        if results and not run:
+            if j == len(msgs):
+                repaired.append({"role": "user", "ts": msg.get("ts") or datetime.datetime.now().isoformat(),
+                                 "content": results})
+            else:
+                # Followed by another assistant row: no row may be inserted, so the calls become text saying what happened.
+                said = {r["tool_use_id"]: r["content"] for r in results}
+                repaired[-1] = {**repaired[-1], "content": [
+                    {"type": "text", "text": said[b["id"]]} if isinstance(b, dict) and b.get("id") in said else b
+                    for b in repaired[-1]["content"]
+                ]}
+        i = j
+    if dropped:
+        log_dropped_message("repair_tool_pairs", project_dir, dropped)
     return repaired

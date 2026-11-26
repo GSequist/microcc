@@ -47,6 +47,8 @@ STATE = {
     "owner_seen": 0.0,
     "turn": None,
     "last_seen": 0.0,
+    "draft": False,
+    "last_key": 0.0
 }
 
 

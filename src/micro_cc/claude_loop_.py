@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import os
+import time
 from functools import partial
 
 from dotenv import load_dotenv
@@ -11,7 +12,7 @@ from micro_cc.models.client import thinking_origin
 from micro_cc.utils import system_prompt_
 from micro_cc.models.catalog import DEFAULT_MODEL, DEFAULT_TRIM_BUDGET
 from micro_cc.utils import settings_store_
-from micro_cc.utils.tool_limits import cap_for, MAX_TOOL_RESULTS_PER_MESSAGE
+from micro_cc.utils.tool_limits import cap_for, DEFAULT_TOOL_RESULT_CAP, MAX_TOOL_RESULTS_PER_MESSAGE
 from micro_cc.utils.tool_result_storage import persist_and_preview
 from micro_cc.models.schema import function_to_schema
 from micro_cc.skills.skill_loader import get_skill_summary
@@ -19,7 +20,8 @@ from micro_cc.tools.bash_tool import bash_
 from micro_cc.tools.monitor_ import monitor_
 from micro_cc.tools.file_tools_ import read_, write_, edit_, glob_, grep_
 from micro_cc.tools.search_tool_ import search_tools, list_mcps
-from micro_cc.tools.use_tool_ import use_tool_, resolve_call, check_wrapper_shape, inner_block, DISPATCHER
+from micro_cc.tools.use_tool_ import use_tool_, check_wrapper_shape, inner_block
+from micro_cc.utils.msg_normalize_ import DISPATCHER, interrupted_text, resolve_call, window_base
 from micro_cc.tools.todo_tools_ import todo_tool_
 from micro_cc.tools.memory_tool_ import memory_
 from micro_cc.tools.search_history_tool_ import search_history_
@@ -36,18 +38,20 @@ from micro_cc.tools.search_tool_ import (
     TOOL_CATALOG,
 )
 from micro_cc.tools.mcp_client_ import resolve_mcp_tools, call_mcp_tool
-from micro_cc.tools.mcp_oauth import auth_listener
-from micro_cc.utils.msg_store_ import load_summary, load_checkpoint, compact_checkpoint, store_msgs
+from micro_cc.tools.memory_review_ import review_memory
+from micro_cc.utils.msg_store_ import load_summary, load_checkpoint, compact_checkpoint, store_msgs, inflight_path
 from micro_cc.utils.tokenization_simple import token_cutter, token_stats, save_token_stats, detect_cache_miss, record_prompt_segments
 from micro_cc.utils.claude_md_loader import load_claude_md_file
 from micro_cc.models.providers import active_provider
 from micro_cc.utils.tool_safety_ import READ_ONLY_TOOLS, read_only_by_input
 from micro_cc.utils.gate_check_ import needs_approval
+import json
 
 
 load_dotenv(os.path.expanduser("~/.micro-cc/.env"))
 load_dotenv()
 
+_LISTENING_PAUSE_CLEAR_TIMEOUT=600
 GATEABLE_TOOLS = [
     "bash_", "write_", "edit_", "read_", "glob_", "grep_",
     "computer", "browser",
@@ -58,28 +62,30 @@ DENIED_MSG = (
     "Don't retry it as-is. In plain, non-technical language, say what you were trying to do and "
     "ask how they'd like to proceed, or offer a safer alternative."
 )
+LISTENING_PAUSE_MSG = "Not run: the user sent a message before this ran. Read it first, then redo this call if it's still needed."
 DENIED_SKIP_MSG = "Not run: the user declined an earlier action in this same step."
-ASK_USER_QUESTION_TOOL = ["ask_user_question_tool_"]
+ASK_USER = "ask_user_question_tool_"
 
-def _unanswered_results(blocks, calls, results, started):
-    """Answer all tool calls in cut-short turn; mark unstarted/incomplete as errors."""
+def _result_text(result, name: str) -> str:
+    """Plain text of a tool result (an image keeps its caption), capped for name; uncapped tools at the default cap."""
+    if isinstance(result, dict):
+        text = str(result.get("text") or "[image]") if result.get("type") == "image" else str(result.get("output", ""))
+    else:
+        text = str(result or "")
+    return text[:int(min(cap_for(name), DEFAULT_TOOL_RESULT_CAP))]  # cap_for is inf for uncapped tools like read_
+
+
+def _unanswered_results(calls: list) -> list:
+    """tool_result blocks for a turn cut short: real results where a call finished, error text for the rest."""
     out = []
-    for tb in blocks:
-        name = calls[tb.id][0]
-        if tb.id in results:
-            r = results[tb.id]
-            if isinstance(r, dict):
-                text = str(r.get("text") or "[image]") if r.get("type") == "image" else str(r.get("output", ""))
-            else:
-                text = str(r or "")
-            out.append({"type": "tool_result", "tool_use_id": tb.id, "content": text[:cap_for(name)]})
-            continue
-        why = (
-            f"Interrupted: the turn was cancelled while {name} was running. It may have partly run; check the state before retrying."
-            if tb.id in started
-            else f"Not run: the turn was cancelled or failed before {name} started."
-        )
-        out.append({"type": "tool_result", "tool_use_id": tb.id, "content": why, "is_error": True})
+    for c in calls:
+        if c["error"]:
+            out.append({"type": "tool_result", "tool_use_id": c["id"], "content": c["error"], "is_error": True})
+        elif c["done"]:
+            out.append({"type": "tool_result", "tool_use_id": c["id"], "content": _result_text(c["result"], c["name"])})
+        else:
+            out.append({"type": "tool_result", "tool_use_id": c["id"], "content": interrupted_text(c["tb"], c["started"]),
+                        "is_error": True})
     return out
 
 
@@ -90,100 +96,36 @@ def _is_concurrency_safe(name: str, tool_input: dict) -> bool:
     return name in _CONCURRENCY_SAFE_TOOLS or read_only_by_input(name, tool_input)
 
 
-class _SpinGuard:
-    """Detect thinking stall from repeated low-content lines."""
-
-    WINDOW = 40         # sliding window size
-    MIN_LINES = 30      # minimum lines before judging
-    MAX_DISTINCT = 6    # max distinct lines to trigger
-
-    def __init__(self):
-        from collections import deque
-        self._tail = ""
-        self._window = deque(maxlen=self.WINDOW)
-        self.lines = 0
-        self.tripped = False
-
-    @staticmethod
-    def _split(text: str):
-        """Split at first newline; return (line, rest) or (None, text)."""
-        i = text.find("\n")
-        if i == -1:
-            return None, text
-        return text[:i], text[i + 1:]
-
-    def feed(self, chunk: str) -> bool:
-        """Return True if stall detected."""
-        self._tail += chunk
-        while True:
-            line, self._tail = self._split(self._tail)
-            if line is None:
-                break
-            line = line.strip()
-            if not line:
-                continue
-            self.lines += 1
-            self._window.append(line)
-            if (self.lines >= self.MIN_LINES
-                    and len(self._window) >= self.WINDOW
-                    and len(set(self._window)) <= self.MAX_DISTINCT):
-                self.tripped = True
-                return True
-        if len(self._tail) > 1_000_000:
-            self._tail = ""  # pathological single line
-        return False
-
-
-_SPIN_NUDGE = (  # Injected when _SpinGuard trips
-    "<system-reminder>\nYour thinking stalled: it degenerated into a run of "
-    "very short lines (\"Go.\", \"Now.\", \"Let me write.\") with no tool call, "
-    "so the turn was cut. Do not re-plan in thinking. Pick the single next "
-    "concrete action and emit its tool call now. If the task is genuinely "
-    "multi-step, record it with todo_tool_ instead of holding it in thinking.\n"
-    "</system-reminder>"
-)
-
 _EMPTY_NUDGE = (  # Injected when a turn ends with no text and no tool call
     "<system-reminder>\nYour last turn {why} and produced no text and no tool "
     "call, so it was discarded. Do not re-plan from scratch in thinking. Emit the "
     "next concrete tool call now, or, if the task is done, give your final answer.\n"
     "</system-reminder>"
 )
-REPROMPT_LIMIT = 3  # Consecutive stalled/empty turns re-prompted before the turn fails
+REPROMPT_LIMIT = 3  # Consecutive empty turns re-prompted before the turn fails
+TRUNCATED_CALL_MSG = (  # Output cap hit mid-call: args may parse yet be silently incomplete
+    "Error: not run. Your output hit the token limit while writing this call, so its arguments "
+    "may be cut off. Re-issue it; split a large write_ into smaller write_/edit_ calls."
+)
 
 
-async def _with_auth_notices(aw, out: list):
-    """Await aw, yielding an `mcp_auth` event per OAuth login prompt raised meanwhile; result is appended to out."""
-    q = asyncio.Queue()
-    task = asyncio.ensure_future(aw)
-    try:
-        with auth_listener(q.put_nowait):
-            while not task.done():
-                getter = asyncio.ensure_future(q.get())
-                await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
-                if getter.done():
-                    yield {"type": "mcp_auth", "message": getter.result()}
-                else:
-                    getter.cancel()
-        while not q.empty():
-            yield {"type": "mcp_auth", "message": q.get_nowait()}
-        out.append(task.result())
-    finally:
-        if not task.done():
-            task.cancel()
+async def _compact_then_review(project_dir: str, msgs: list, as_of_index: int, model: str) -> None:
+    """Fold the backlog into the checkpoint; a real fold then lets the model review long-term memory."""
+    new_summary = await compact_checkpoint(project_dir, msgs, as_of_index, model)
+    if new_summary:
+        await review_memory(new_summary, model, project_dir)
 
 
-def _partition_tool_batches(ordered_blocks):
-    """Group tool calls by concurrency safety (safe parallel, unsafe serial)."""
-    batches = []
-    for tb, is_mcp in ordered_blocks:
-        name, args = resolve_call(tb)
-        safe = False if is_mcp else _is_concurrency_safe(name, args)
+def _partition_tool_batches(calls: list) -> list:
+    """Consecutive read-only calls form one parallel batch; a mutating or MCP call is a batch of its own."""
+    batches = []  # [(safe, [call, ...]), ...]
+    for c in calls:
+        safe = not c["mcp"] and _is_concurrency_safe(c["name"], c["args"])
         if safe and batches and batches[-1][0]:
-            batches[-1][1].append((tb, is_mcp))
+            batches[-1][1].append(c)
         else:
-            batches.append((safe, [(tb, is_mcp)]))
-    return batches
+            batches.append((safe, [c]))
+    return [batch for _, batch in batches]
 
 def _loaded_names(msgs) -> set:
     """Extract loaded tool/MCP names from search_tools add calls."""
@@ -228,6 +170,7 @@ async def claude_loop(
     dangerous_tools=None,
     surface="headless",
     encoded_image=None,
+    paused=None,
 ):
     """Execute agent loop: call model, execute tools, append results to msgs."""
 
@@ -235,7 +178,6 @@ async def claude_loop(
     def gated():
         return settings_store_.gated_tools() if dangerous_tools is None else dangerous_tools
 
-    ask_user = ASK_USER_QUESTION_TOOL
     provider = active_provider()  # pinned for the whole turn
 
     skills_summary = get_skill_summary(project_dir)
@@ -243,6 +185,8 @@ async def claude_loop(
     mcp_catalog = get_effective_mcp_catalog(project_dir)
     package_dir = os.path.dirname(os.path.abspath(__file__))
 
+    # The running tool batch on disk: what started and what finished survives a kill -9 (load_msgs reads it back).
+    sidecar = inflight_path(project_dir)
     default_tools = [
         bash_,
         read_, write_, edit_, glob_, grep_,
@@ -380,7 +324,10 @@ whole conversation history, including compacted turns.
         return [system_prompt_msg, memory_manifest_msg]
 
     images = [encoded_image] if isinstance(encoded_image, str) else (encoded_image or [])
-    if images:
+    if query is None:
+        # Resume: the transcript already ends on the user turn the model owes an answer to.
+        system_prompt_.sync(msgs, sections, msgs[-1])
+    elif images:
         note = "image" if len(images) == 1 else f"{len(images)} images"
         content = [
             {
@@ -395,18 +342,24 @@ whole conversation history, including compacted turns.
         content = f"""
 {query}\n
         """
-    query_msg = {"role": "user", "content": content}
-    system_prompt_.sync(msgs, sections, query_msg)  # a changed section becomes a hidden patch before the query
-    msgs.append(query_msg)
+    if query is not None:
+        query_msg = {"role": "user", "content": content}
+        system_prompt_.sync(msgs, sections, query_msg)  # a changed section becomes a hidden patch before the query
+        msgs.append(query_msg)
+    # The query is durable before any model call: a crash mid-call leaves it for /resume.
+    store_msgs(project_dir, msgs)
+    # A sidecar left by a crash was folded into msgs by load_msgs's repair and is now stored: it is spent.
+    sidecar.unlink(missing_ok=True)
     _last_shown_manifest = sections.get("memory")
-    reprompts = 0  # consecutive stalled/empty turns
+    reprompts = 0  # consecutive empty turns
 
     while True:
+        base = window_base(msgs)  # msgs is the transcript from absolute row `base` on (see load_msgs)
         checkpoint = load_checkpoint(project_dir)
-        if checkpoint and checkpoint["as_of_index"] > len(msgs):  # /rewind case
+        if checkpoint and not base <= checkpoint["as_of_index"] <= base + len(msgs):  # /rewind case
             checkpoint = None
 
-        asyncio.create_task(compact_checkpoint(project_dir, msgs, len(msgs), model))  # Fire-and-forget task
+        asyncio.create_task(_compact_then_review(project_dir, msgs, base + len(msgs), model))  # fire-and-forget
 
         status_sections = []  # Volatile status in ONE _ephemeral user message
 
@@ -455,7 +408,7 @@ whole conversation history, including compacted turns.
         if checkpoint:
             trimmed_rest = token_cutter(
                 msgs, max_tokens,
-                start_index=checkpoint["as_of_index"],
+                start_index=checkpoint["as_of_index"] - base,
                 checkpoint_summary=checkpoint["content"],
                 folded_tokens=checkpoint["folded_tokens"],
             )
@@ -487,34 +440,19 @@ whole conversation history, including compacted turns.
 
             response = None
             api_usage = {}
-            spin_guard = _SpinGuard()
-            spin_tripped = False
             async for event in stream:
                 if event["type"] == "stream_reset":  # Re-sent mid-turn: nothing streamed so far counts
-                    response, api_usage, spin_guard = None, {}, _SpinGuard()
+                    response, api_usage = None, {}
                     yield {"type": "turn_reset", "message": f"stream dropped ({event['error']}) — partial turn discarded, re-sending"}
                 elif event["type"] == "text_delta":
                     yield {"type": "text_delta", "content": event["text"]}
                 elif event["type"] == "thinking_delta":
-                    chunk = event["thinking"]
-                    if spin_guard.feed(chunk):
-                        spin_tripped = True
-                        break
-                    yield {"type": "thinking_delta", "content": chunk}
+                    yield {"type": "thinking_delta", "content": event["thinking"]}
                 elif event["type"] == "tool_use_start":  # args still streaming; lets the UI name the call early
                     yield {"type": "tool_use_start", "name": event["name"]}
                 elif event["type"] == "response":
                     response = event["response"]
                     api_usage = event.get("usage", {})
-
-            if spin_tripped:  # Drop partial turn; nudge stays out of cache
-                reprompts += 1
-                if reprompts > REPROMPT_LIMIT:
-                    yield {"type": "error", "message": f"thinking stalled {reprompts} turns in a row — giving up"}
-                    break
-                msgs.append({"role": "user", "content": _SPIN_NUDGE, "_ephemeral": True})
-                yield {"type": "turn_reset", "message": "thinking stalled (short-line loop) — turn cut and model re-prompted"}
-                continue
 
             cache_miss = None  # Detect before token_stats overwritten
             if api_usage.get("input"):
@@ -551,9 +489,22 @@ whole conversation history, including compacted turns.
             } if thinking_block else None
 
             if tool_use_blocks:
-                malformed_by_id = {tb.id: tb.parse_error for tb in tool_use_blocks if tb.parse_error}  # Failed parses get is_error
-
-                calls = {tb.id: resolve_call(tb) for tb in tool_use_blocks}  # Keys on inner call; literal in transcript
+                # One record per call, in the order the model emitted them: every verdict on a call lives on it.
+                calls = []
+                for tb in tool_use_blocks:
+                    name, args = resolve_call(tb)  # use_tool_'s inner call; the transcript keeps the literal block
+                    calls.append({
+                        "tb": tb,           # the ContentBlock as the model sent it
+                        "id": tb.id,
+                        "name": name,
+                        "args": args,
+                        "mcp": False,       # routed to an MCP server
+                        "error": None,      # is_error text: answered without running (bad args, unknown tool, ...)
+                        "run": True,        # False: answered without executing (denied, ask_user)
+                        "started": False,   # execution began
+                        "done": False,      # result is final
+                        "result": None,     # tool output (str, or a dict for images), a denial, or the user's answer
+                    })
 
                 content_blocks = []
                 if stored_thinking:
@@ -567,18 +518,31 @@ whole conversation history, including compacted turns.
                 # Write-ahead: the call is on disk before any tool runs; the finally below always answers it.
                 msgs.append({"role": "assistant", "content": content_blocks})
                 store_msgs(project_dir, msgs)
-                started, results_by_id = set(), {}
-                pending = (tool_use_blocks, calls, results_by_id, started)
+                pending = calls
                 visible_loaded = _loaded_names(trimmed_loop_msgs)
 
-                call_errors_by_id = {}
-                for tb in tool_use_blocks:
-                    if tb.id in malformed_by_id:
+                ## listening pause
+                if paused is not None and paused() == "typing":
+                    yield {"type": "listening", "on": True}    # UI lights the borders only while the loop really waits
+                    t0 = time.monotonic()
+                    while paused() == "typing" and time.monotonic() - t0 < _LISTENING_PAUSE_CLEAR_TIMEOUT:
+                        await asyncio.sleep(0.2)
+                    yield {"type": "listening", "on": False}
+
+                # Verdicts before anything runs: each failed check answers its call with an error.
+                truncated = response.stop_reason == "max_tokens"
+                for c in calls:
+                    tb, inner, inner_args = c["tb"], c["name"], c["args"]
+                    if tb.parse_error:
+                        c["error"] = (f"Error: arguments for tool '{tb.name}' were not valid JSON "
+                                      f"({tb.parse_error}). Retry the call with valid JSON input.")
                         continue
-                    inner, inner_args = calls[tb.id]
+                    if truncated:
+                        c["error"] = TRUNCATED_CALL_MSG
+                        continue
                     reason = check_wrapper_shape(tb)
                     if reason:
-                        call_errors_by_id[tb.id] = f"Error: {reason}"
+                        c["error"] = f"Error: {reason}"
                         continue
 
                     # Register on demand: a fresh process starts with empty mcp_routing.
@@ -588,10 +552,7 @@ whole conversation history, including compacted turns.
                         else:
                             for server in visible_loaded:
                                 if server in mcp_catalog and server not in resolved_mcp_names:
-                                    resolved = []
-                                    async for ev in _with_auth_notices(resolve_mcp_tools([mcp_catalog[server]], project_dir), resolved):
-                                        yield ev
-                                    mcp_tools, routing, failures = resolved[0]
+                                    mcp_tools, routing, failures = await resolve_mcp_tools([mcp_catalog[server]], project_dir)
                                     for failure in failures:
                                         yield {"type": "error", "message": failure}
                                     if not failures:
@@ -600,183 +561,91 @@ whole conversation history, including compacted turns.
                                 if inner in mcp_routing:
                                     break
 
-                    if tb.name != DISPATCHER:
-                        continue  # direct call: no schema contract to enforce
-                    schema = core_schemas.get(inner) or find_tool_schema(inner)
-                    if schema is None:
-                        continue  # unknown tool: reported below
-                    invalid = _arg_error(schema, inner_args)
-                    if invalid:
-                        call_errors_by_id[tb.id] = (
-                            f"Error: invalid args for '{inner}': {invalid}. "
-                            f"Schema:\n{schema_text(schema)}"
-                        )
-
-                # Split into: local tools, client-side MCP tools, truly unknown
-                skip_ids = set(malformed_by_id) | set(call_errors_by_id)
-                local_tool_blocks = [tb for tb in tool_use_blocks
-                                     if calls[tb.id][0] in tools and tb.id not in skip_ids]
-                mcp_tool_blocks = [tb for tb in tool_use_blocks
-                                   if calls[tb.id][0] in mcp_routing and tb.id not in skip_ids]
-                unknown_blocks = [tb for tb in tool_use_blocks
-                                  if calls[tb.id][0] not in tools and calls[tb.id][0] not in mcp_routing
-                                  and tb.id not in skip_ids]
-
-                # Keep unknown-tool errors in this user message, or thinking/text gets echoed twice.
-                unknown_ids = {tb.id for tb in unknown_blocks}
-
-                # Malformed ask_user questions would crash the UI, so answer with an error.
-                ask_errors_by_id = {}
-                for tb in local_tool_blocks:
-                    if calls[tb.id][0] in ask_user:
-                        reason = validate_ask_questions(calls[tb.id][1].get("questions"))
+                    if tb.name == DISPATCHER:  # a direct call has no schema contract to enforce
+                        schema = core_schemas.get(inner) or find_tool_schema(inner)
+                        invalid = _arg_error(schema, inner_args) if schema is not None else None
+                        if invalid:
+                            c["error"] = f"Error: invalid args for '{inner}': {invalid}. Schema:\n{schema_text(schema)}"
+                            continue
+                    if inner not in tools and inner not in mcp_routing:
+                        c["error"] = (f"Error: tool '{inner}' does not exist. Use search_tools "
+                                      "to discover available tools, add it, then call it via use_tool_.")
+                        continue
+                    c["mcp"] = inner in mcp_routing
+                    if inner == ASK_USER:  # malformed questions would crash the UI
+                        reason = validate_ask_questions(inner_args.get("questions"))
                         if reason:
-                            ask_errors_by_id[tb.id] = reason
+                            c["error"] = f"Error: invalid input — {reason}"
 
-                answered_by_id = {}
-                denied_ids = set()
-                for tool_use_block in local_tool_blocks:
-                    inner_name, inner_args = calls[tool_use_block.id]
-                    yield {
-                        "type": "tool_call",
-                        "name": inner_name,
-                        "input": inner_args,
-                        "id": tool_use_block.id,
-                    }
+                # Questions and approvals, in order; the UI fills `answered` / `approval` before resuming us.
+                denied = False
+                for c in calls:
+                    if c["error"] or c["name"] not in tools:
+                        continue
 
-                    if inner_name in ask_user and tool_use_block.id not in ask_errors_by_id:
+                    yield {"type": "tool_call", "name": c["name"], "input": c["args"], "id": c["id"]}
+
+                    ## gate also if listening
+                    if paused is not None and paused() == "sent":
+                        c["result"], c["run"], c["done"] = LISTENING_PAUSE_MSG, False, True
+                        continue  # a held call skips the question and approval gates below
+
+                    ## gates
+                    if c["name"] == ASK_USER:
                         answered = {"answered": None}
-                        answered_by_id[tool_use_block.id] = answered
-                        yield {
-                            "type": "question_asked",
-                            "id": tool_use_block.id,
-                            "name": inner_name,
-                            "input": inner_args,
-                            "answered": answered,
-                        }
+                        yield {"type": "question_asked", "id": c["id"], "name": c["name"], "input": c["args"], "answered": answered}
                         if not answered["answered"]:
                             yield {"type": "cancelled"}
                             return
+                        c["result"], c["run"], c["done"] = answered["answered"], False, True
 
-                    if inner_name in gated():
+                    if c["name"] in gated():
                         # One deny skips the batch's remaining gated calls: the user is redirecting.
-                        if denied_ids:
-                            results_by_id[tool_use_block.id] = DENIED_SKIP_MSG
-                            denied_ids.add(tool_use_block.id)
+                        if denied:
+                            c["result"], c["run"], c["done"] = DENIED_SKIP_MSG, False, True
                             continue
                         # Auto-gate (live settings only): rules + the session's model may wave it through.
                         if dangerous_tools is None and settings_store_.get_setting("auto_gate") and not await needs_approval(
-                            inner_name, inner_args, project_dir, msgs, model, provider
+                            c["name"], c["args"], project_dir, msgs, model, provider
                         ):
                             continue
                         approval = {"approved": None}
-                        yield {
-                            "type": "approval_request",
-                            "id": tool_use_block.id,
-                            "name": inner_name,
-                            "input": inner_args,
-                            "approval": approval,
-                        }
+                        yield {"type": "approval_request", "id": c["id"], "name": c["name"], "input": c["args"], "approval": approval}
                         if not approval["approved"]:  # True or "always" runs; the UI persists "always"
-                            results_by_id[tool_use_block.id] = DENIED_MSG
-                            denied_ids.add(tool_use_block.id)
+                            c["result"], c["run"], c["done"], denied = DENIED_MSG, False, True, True
 
-                executed_local_blocks = [
-                    tb for tb in local_tool_blocks
-                    if calls[tb.id][0] not in ask_user and tb.id not in denied_ids
-                ]
-                executed_ids = {tb.id for tb in executed_local_blocks} | {tb.id for tb in mcp_tool_blocks}
 
-                # Restore emission order: _partition_tool_batches needs it to group reads correctly.
-                ordered_blocks = [
-                    (tb, calls[tb.id][0] in mcp_routing)
-                    for tb in tool_use_blocks
-                    if tb.id in executed_ids
-                ]
-
-                def _run(tb, is_mcp):
-                    inner_name, inner_args = calls[tb.id]
-                    if is_mcp:
-                        return call_mcp_tool(
-                            mcp_routing[inner_name]["url"],
-                            mcp_routing[inner_name].get("tool", inner_name),
-                            inner_args,
-                            headers=mcp_routing[inner_name].get("headers"),
-                            entry=mcp_routing[inner_name].get("entry"),
-                            project_dir=project_dir,
-                        )
-                    return execute_tool_call(inner_block(tb), tools, project_dir, model)
-
-                async def _run_and_record(tb, is_mcp):
-                    started.add(tb.id)
+                async def _run_and_record(c):
+                    c["started"] = True
+                    with open(sidecar, "a") as f:
+                        f.write(json.dumps({"id": c["id"], "started": True}) + "\n")
                     try:
-                        results_by_id[tb.id] = await _run(tb, is_mcp)
+                        if c["mcp"]:
+                            route = mcp_routing[c["name"]]
+                            c["result"] = await call_mcp_tool(
+                                route["url"], route.get("tool", c["name"]), c["args"],
+                                headers=route.get("headers"), entry=route.get("entry"), project_dir=project_dir,
+                            )
+                        else:
+                            c["result"] = await execute_tool_call(inner_block(c["tb"]), tools, project_dir, model)
                     except Exception as e:
-                        results_by_id[tb.id] = f"Tool error ({calls[tb.id][0]}): {type(e).__name__}: {e}"
+                        c["result"] = f"Tool error ({c['name']}): {type(e).__name__}: {e}"
+                    c["done"] = True
+                    with open(sidecar, "a") as f:  # text only, capped
+                        f.write(json.dumps({"id": c["id"], "result": _result_text(c["result"], c["name"])}) + "\n")
 
                 # Reads in a row run in parallel; a mutating tool runs alone.
-                for is_safe, batch in _partition_tool_batches(ordered_blocks):
-                    async for ev in _with_auth_notices(asyncio.gather(*(_run_and_record(tb, is_mcp) for tb, is_mcp in batch)), []):
-                        yield ev
+                for batch in _partition_tool_batches([c for c in calls if not c["error"] and c["run"]]):
+                    await asyncio.gather(*(_run_and_record(c) for c in batch))
 
-                for tid, answered in answered_by_id.items():
-                    results_by_id[tid] = answered["answered"]
-
+                # One tool_result block per call, in call order.
                 tool_result_blocks = []
-                persisted_this_turn = set()
-                for tool_block in tool_use_blocks:
-                    if tool_block.id in malformed_by_id:
-                        tool_result_blocks.append(
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": tool_block.id,
-                                "content": (
-                                    f"Error: arguments for tool '{tool_block.name}' were not valid JSON "
-                                    f"({malformed_by_id[tool_block.id]}). Retry the call with valid JSON input."
-                                ),
-                                "is_error": True,
-                            }
-                        )
+                persisted = set()  # ids whose content already moved to a side file
+                for c in calls:
+                    if c["error"]:
+                        tool_result_blocks.append({"type": "tool_result", "tool_use_id": c["id"], "content": c["error"], "is_error": True})
                         continue
-
-                    if tool_block.id in call_errors_by_id:
-                        tool_result_blocks.append(
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": tool_block.id,
-                                "content": call_errors_by_id[tool_block.id],
-                                "is_error": True,
-                            }
-                        )
-                        continue
-
-                    inner_name, inner_args = calls[tool_block.id]
-                    if tool_block.id in unknown_ids:
-                        tool_result_blocks.append(
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": tool_block.id,
-                                "content": (
-                                    f"Error: tool '{inner_name}' does not exist. Use search_tools "
-                                    "to discover available tools, add it, then call it via use_tool_."
-                                ),
-                                "is_error": True,
-                            }
-                        )
-                        continue
-
-                    if tool_block.id in ask_errors_by_id:
-                        tool_result_blocks.append(
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": tool_block.id,
-                                "content": f"Error: invalid input — {ask_errors_by_id[tool_block.id]}",
-                                "is_error": True,
-                            }
-                        )
-                        continue
-
-                    result = results_by_id[tool_block.id]
+                    result, inner_name, inner_args = c["result"], c["name"], c["args"]
 
                     if inner_name == "search_tools" and inner_args.get("action") == "add":
                         for t_name in parse_names(inner_args.get("names")):
@@ -802,14 +671,14 @@ whole conversation history, including compacted turns.
                         "name": inner_name,
                         "output": yield_output,  # Truncated for display
                         "image_data": yield_image_data,
-                        "id": tool_block.id,
+                        "id": c["id"],
                     }
 
                     if is_image_result:
                         tool_result_blocks.append(
                             {
                                 "type": "tool_result",
-                                "tool_use_id": tool_block.id,
+                                "tool_use_id": c["id"],
                                 "content": ([{"type": "text", "text": result["text"]}] if result.get("text") else []) + [
                                     {
                                         "type": "image",
@@ -830,44 +699,36 @@ whole conversation history, including compacted turns.
 
                     cap = cap_for(inner_name)
                     if len(content) > cap:
-                        content = persist_and_preview(content, tool_block.id, project_dir, cap)
-                        persisted_this_turn.add(tool_block.id)
-                    tool_result_blocks.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": tool_block.id,
-                            "content": content,
-                        }
-                    )
+                        content = persist_and_preview(content, c["id"], project_dir, cap)
+                        persisted.add(c["id"])
+                    tool_result_blocks.append({"type": "tool_result", "tool_use_id": c["id"], "content": content})
 
-                # Per-turn cap: persist the largest results first until under budget.
+                # Per-turn cap: persist the largest text results first until under budget.
                 total_chars = sum(len(b["content"]) for b in tool_result_blocks)
                 if total_chars > MAX_TOOL_RESULTS_PER_MESSAGE:
-                    by_id = {tb.id: tb for tb in tool_use_blocks}
-                    order = sorted(
-                        range(len(tool_result_blocks)),
-                        key=lambda i: len(tool_result_blocks[i]["content"]),
-                        reverse=True,
-                    )
-                    for i in order:
+                    pairs = sorted(zip(tool_result_blocks, calls), key=lambda bc: len(bc[0]["content"]), reverse=True)
+                    for block, c in pairs:
                         if total_chars <= MAX_TOOL_RESULTS_PER_MESSAGE:
                             break
-                        block = tool_result_blocks[i]
-                        tb = by_id.get(block["tool_use_id"])
-                        if (tb is None or tb.id in persisted_this_turn or tb.id in unknown_ids
-                                or tb.id in ask_errors_by_id or tb.id in skip_ids):
+                        if c["error"] or c["id"] in persisted or not isinstance(block["content"], str):
                             continue
                         old_len = len(block["content"])
-                        block["content"] = persist_and_preview(
-                            block["content"], tb.id, project_dir, cap_for(calls[tb.id][0])
-                        )
-                        persisted_this_turn.add(tb.id)
+                        block["content"] = persist_and_preview(block["content"], c["id"], project_dir, cap_for(c["name"]))
+                        persisted.add(c["id"])
                         total_chars += len(block["content"]) - old_len
 
                 msgs.append({"role": "user", "content": tool_result_blocks})
                 pending = None
                 # Results are durable before the next model call, not after it.
                 store_msgs(project_dir, msgs)
+
+                ## listening pause
+                if paused is not None and paused() == "typing":
+                    yield {"type": "listening", "on": True}    # UI lights the borders only while the loop really waits
+                    t0 = time.monotonic()
+                    while paused() == "typing" and time.monotonic() - t0 < _LISTENING_PAUSE_CLEAR_TIMEOUT:
+                        await asyncio.sleep(0.2)
+                    yield {"type": "listening", "on": False}
 
                 reprompts = 0
                 # The one safe point to splice plain user messages between tool rounds.
@@ -879,6 +740,7 @@ whole conversation history, including compacted turns.
                     # Text stays a string (finished-turn shape every reader expects); thinking rides beside it.
                     final["_thinking"] = [stored_thinking]
                 msgs.append(final)
+                store_msgs(project_dir, msgs)  # the loop owns durability; callers' later stores are no-ops
                 yield {"type": "final_text"}
                 break
 
@@ -892,7 +754,7 @@ whole conversation history, including compacted turns.
                         + (f" (flagged: {category})." if category else "."),
                     }
                     break
-                # Empty turn (e.g. all reasoning, cut at max_tokens): drop it and re-prompt, like a spin.
+                # Empty turn (e.g. all reasoning, cut at max_tokens): drop it and re-prompt.
                 reprompts += 1
                 capped = response.stop_reason == "max_tokens"
                 if reprompts > REPROMPT_LIMIT:
@@ -914,7 +776,9 @@ whole conversation history, including compacted turns.
             break
         finally:
             if pending:
-                msgs.append({"role": "user", "content": _unanswered_results(*pending)})
+                msgs.append({"role": "user", "content": _unanswered_results(pending)})
                 store_msgs(project_dir, msgs)
+            # After the store: until the results row is on disk the sidecar is the only record of the batch.
+            sidecar.unlink(missing_ok=True)
 
     yield {"type": "done"}

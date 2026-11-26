@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-DISPATCHER = "use_tool_"
+from micro_cc.utils.msg_normalize_ import DISPATCHER, resolve_call
 
 
 def use_tool_(name: str, args: dict):
@@ -13,23 +13,8 @@ def use_tool_(name: str, args: dict):
     return "Error: use_tool_ is resolved by the loop and cannot run directly."
 
 
-def _field(block, key):
-    return block.get(key) if isinstance(block, dict) else getattr(block, key, None)
-
-
-def resolve_call(block) -> tuple[str, dict]:
-    name, args = _field(block, "name"), _field(block, "input") or {}
-    if name != DISPATCHER:
-        return name, args
-    inner = args.get("name") if isinstance(args, dict) else None
-    inner_args = args.get("args") if isinstance(args, dict) else None
-    if isinstance(inner, str) and inner and isinstance(inner_args, dict):
-        return inner, inner_args
-    return DISPATCHER, {}
-
-
 def check_wrapper_shape(block) -> str | None:
-    if _field(block, "name") != DISPATCHER:
+    if (block.get("name") if isinstance(block, dict) else getattr(block, "name", None)) != DISPATCHER:
         return None
     inner, _ = resolve_call(block)
     if inner == DISPATCHER:
@@ -39,4 +24,4 @@ def check_wrapper_shape(block) -> str | None:
 
 def inner_block(block):
     name, args = resolve_call(block)
-    return SimpleNamespace(name=name, input=args, id=_field(block, "id"))
+    return SimpleNamespace(name=name, input=args, id=block.get("id") if isinstance(block, dict) else block.id)

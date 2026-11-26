@@ -10,7 +10,8 @@ import sys
 import time
 
 from micro_cc.claude_loop_ import claude_loop
-from micro_cc.utils.msg_store_ import load_msgs, store_msgs, _get_storage_dir
+from micro_cc.utils.msg_normalize_ import interrupted_run, interrupted_text, window_base
+from micro_cc.utils.msg_store_ import MAX_RESUMES, claim_writer, load_msgs, note_resume, release_writer, store_msgs, _get_storage_dir
 from micro_cc.models.catalog import DEFAULT_MODEL, effective_trim_budget
 from micro_cc.models.providers import any_configured
 from micro_cc.utils import status_marker
@@ -101,29 +102,17 @@ def _register(caller_project_dir: str, project_dir: str) -> str | None:
     return None
 
 
-def _field(block, key):
-    return block.get(key) if isinstance(block, dict) else getattr(block, key, None)
-
-
 def _finalize_killed(msgs: list, sig_name: str, in_flight: list) -> str:
-    """End transcript after SIGTERM/SIGINT with valid STATUS: FAILED line."""
+    """End transcript after SIGTERM/SIGINT/SIGHUP with valid STATUS: FAILED line."""
     tail = msgs[-1] if msgs else None
     dangling = []
     if tail is not None and tail.get("role") == "assistant" and isinstance(tail.get("content"), list):
-        dangling = [_field(b, "id") for b in tail["content"] if _field(b, "type") == "tool_use"]
-    if dangling:  # Answer unanswered tool calls from the incomplete turn
-        msgs.append({
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": tid,
-                    "content": f"Stopped by {sig_name} before this tool finished — no result.",
-                    "is_error": True,
-                }
-                for tid in dangling
-            ],
-        })
+        dangling = [b for b in tail["content"] if isinstance(b, dict) and b.get("type") == "tool_use"]
+    if dangling:  # the loop's finally answers its open calls; this covers a stop that came before it ran
+        msgs.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": b["id"], "content": interrupted_text(b), "is_error": True}
+            for b in dangling
+        ]})
     if in_flight:
         where = f"while running {', '.join(dict.fromkeys(in_flight))}"
     else:
@@ -155,6 +144,31 @@ def _write_activity(project_dir: str, phase: str, tools: list | None = None) -> 
         tmp = path.with_name(f"activity.json.tmp.{os.getpid()}")
         tmp.write_text(json.dumps({"phase": phase, "tools": tools or [], "since": time.time(), "pid": os.getpid()}))
         tmp.replace(path)
+    except OSError:
+        pass
+
+
+EVENTS_MAX_BYTES = 20_000_000  # headless_events.jsonl rotates to .1 past this, at run start
+_FIELD_CAP = 4000  # chars kept per event string field (tool output, args)
+
+
+def _log_event(project_dir: str, run_id: str, event: dict, stream: bool = False) -> None:
+    """One JSON line per run event in <storage>/headless_events.jsonl; also stdout under --output-format stream-json."""
+    row = {"ts": round(time.time(), 3), "run": run_id, "pid": os.getpid()}
+    for k, v in event.items():
+        if k == "msgs":
+            continue  # the loop's status event carries the whole transcript list
+        if isinstance(v, str) and len(v) > _FIELD_CAP:
+            v = v[:_FIELD_CAP] + f"… [{len(v)} chars]"
+        row[k] = v
+    line = json.dumps(row, ensure_ascii=False, default=str)
+    if stream:
+        print(line, flush=True)
+    if event.get("type") in ("text_delta", "thinking_delta"):
+        return  # stream-only: the file keeps whole steps, not tokens
+    try:
+        with open(_get_storage_dir(project_dir) / "headless_events.jsonl", "a") as f:
+            f.write(line + "\n")
     except OSError:
         pass
 
@@ -247,9 +261,24 @@ def _end_wake(orchestrator: bool, project_dir: str, wake_buf: list) -> None:
 async def run_headless(
     project_dir, prompt, model=DEFAULT_MODEL, max_loops=None, verbose=False,
     *, kill_state: dict | None = None, registered: bool = False, wait_timeout: float = WAIT_TIMEOUT_S,
-    no_subagents: bool = False,
+    no_subagents: bool = False, stream: bool = False,
 ):
-    """Run prompt to completion; a top-level run then stays up for subagent checkpoints, watch events and mail."""
+    """Run prompt to completion (prompt None = resume the unanswered tail); a top-level run then stays up for
+    subagent checkpoints, watch events and mail. Every step is logged to headless_events.jsonl."""
+    run_id = f"{int(time.time())}-{os.getpid()}"
+    started = time.monotonic()
+    try:
+        result = await _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered,
+                                     wait_timeout, no_subagents, run_id, stream)
+    finally:
+        # An app calling run_headless ticket after ticket in one process must not keep one lock fd per project.
+        release_writer(project_dir)
+    _log_event(project_dir, run_id, {"type": "run_end", **result, "seconds": round(time.monotonic() - started, 1)}, stream)
+    return result
+
+
+async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered, wait_timeout,
+                        no_subagents, run_id, stream):
     from micro_cc.tools import monitor_watch_
     max_tokens = effective_trim_budget(model)
     caller_project_dir = os.environ.get("MICROCC_CALLER_PROJECT_DIR")
@@ -258,9 +287,23 @@ async def run_headless(
         if refusal:  # refused before the project dir exists
             return {"status": "FAILED", "summary": refusal, "body": ""}
     os.makedirs(project_dir, exist_ok=True)
+    holder = claim_writer(project_dir)
+    if holder is not None:  # a TUI or another headless run owns this history
+        return {"status": "FAILED", "summary": f"{project_dir} is busy: micro-cc pid {holder} is writing its history", "body": ""}
+    events = _get_storage_dir(project_dir) / "headless_events.jsonl"
+    if events.exists() and events.stat().st_size > EVENTS_MAX_BYTES:
+        events.replace(events.with_name("headless_events.jsonl.1"))
     if no_subagents and not os.environ.get(_SUBAGENT_ENV):
         os.environ[_SUBAGENT_ENV] = _NO_SUBAGENTS  # a subagent's own marker already refuses spawns
     msgs = load_msgs(project_dir)
+    _log_event(project_dir, run_id, {"type": "run_start", "model": model, "resume": prompt is None, "rows": len(msgs),
+                                     "interrupted": interrupted_run(msgs), "prompt": prompt or ""}, stream)
+    if prompt is None:  # --resume: continue the run the transcript left unanswered
+        if not interrupted_run(msgs):
+            return {"status": "DONE", "summary": "nothing to resume: the last run finished", "body": ""}
+        attempt = note_resume(project_dir, window_base(msgs) + len(msgs))
+        if attempt > MAX_RESUMES:
+            return {"status": "FAILED", "summary": f"resumed {MAX_RESUMES} times without progress; send a new prompt instead", "body": ""}
     _fold_mail(msgs, project_dir)  # pick up anything sent before this run started
     final_content = None
     error_msg = None
@@ -301,6 +344,7 @@ async def run_headless(
             )
             async for event in loop_gen:
                 etype = event.get("type")
+                _log_event(project_dir, run_id, event, stream)
 
                 if etype == "tool_call":
                     in_flight.append(event.get("name", "?"))
@@ -315,8 +359,6 @@ async def run_headless(
                     final_content = msgs[-1]["content"]
                 elif etype == "error":
                     error_msg = event.get("message", "unknown error")
-                elif etype == "mcp_auth":
-                    print(event["message"], file=sys.stderr, flush=True)
 
                 if verbose and etype == "tool_call":
                     print(f"* {event['name']} {json.dumps(event['input'])[:200]}", file=sys.stderr, flush=True)
@@ -495,6 +537,8 @@ def _spawn_detached(args, raw_prompt: str, project_dir: str, model: str) -> int:
         argv += ["-f", os.path.abspath(os.path.expanduser(f))]
     if args.verbose:
         argv.append("--verbose")
+    if args.resume:
+        argv.append("--resume")
 
     r, w = os.pipe()
     with open(log_path, "a") as log:
@@ -556,7 +600,7 @@ def _send_verdict(fd: int, line: str) -> None:
             pass
 
 
-async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, wait_timeout, no_subagents=False):
+async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, wait_timeout, no_subagents=False, stream=False):
     """Run headless with CLI signal handling (graceful on first, exit on second)."""
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
@@ -568,12 +612,14 @@ async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, w
         kill_state["signal"] = sig.name
         task.cancel()
 
-    for sig in (signal.SIGTERM, signal.SIGINT):
+    # SIGHUP: cron/ssh/terminal hang-up ends the run the same graceful way.
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(sig, _on_signal, sig)
     try:
         return await run_headless(
             project_dir, prompt, model=model, max_loops=max_loops, verbose=verbose,
             kill_state=kill_state, registered=registered, wait_timeout=wait_timeout, no_subagents=no_subagents,
+            stream=stream,
         )
     finally:
         if os.path.isdir(project_dir):  # a refused run created nothing; don't make its storage dir here
@@ -610,7 +656,12 @@ def start_headless_():
                          f"checkpoint, watch event or mail after a final reply (default {WAIT_TIMEOUT_S}); "
                          "resets on every wakeup. Past it, running subagents are stopped and the run "
                          "ends FAILED.")
-    parser.add_argument("--output-format", choices=["text", "json"], default="text")
+    parser.add_argument("--output-format", choices=["text", "json", "stream-json"], default="text",
+                         help="stream-json: one JSON line per loop event on stdout as it happens, then the result line")
+    parser.add_argument("--resume", action="store_true",
+                         help="Continue the run this project_dir's history left unanswered (crash, kill -9). "
+                         "No prompt. Exits DONE when there is nothing to resume; gives up after "
+                         f"{MAX_RESUMES} resumes of the same tail.")
     parser.add_argument("--verbose", action="store_true",
                          help="Stream tool calls/results to stderr as they happen")
     parser.add_argument("--no-subagents", action="store_true",
@@ -630,8 +681,11 @@ def start_headless_():
         print("No API endpoint configured — run `microcc` once and use /login", file=sys.stderr)
         sys.exit(1)
 
-    raw_prompt = args.prompt if args.prompt is not None else sys.stdin.read()
-    if not raw_prompt or not raw_prompt.strip():
+    if args.resume and args.prompt is not None:
+        print("Error: --resume continues the unanswered run; it takes no prompt", file=sys.stderr)
+        sys.exit(1)
+    raw_prompt = args.prompt if args.prompt is not None else ("" if args.resume else sys.stdin.read())
+    if not args.resume and (not raw_prompt or not raw_prompt.strip()):
         if verdict_fd is not None:
             _send_verdict(int(verdict_fd), "REFUSED empty prompt")
         print("Error: prompt must be provided as an argument or via stdin", file=sys.stderr)
@@ -654,13 +708,20 @@ def start_headless_():
     elif is_subagent and not args.foreground:
         sys.exit(_spawn_detached(args, raw_prompt.strip(), project_dir, model))
 
-    prompt = _build_prompt(raw_prompt.strip(), args.files, args.no_subagents)
+    prompt = None if args.resume else _build_prompt(raw_prompt.strip(), args.files, args.no_subagents)
     wait_timeout = WAIT_TIMEOUT_S if args.wait_timeout is None else args.wait_timeout
-    result = asyncio.run(_run_cli(
-        project_dir, prompt, model, args.max_loops, args.verbose, registered, wait_timeout, args.no_subagents,
-    ))
+    try:
+        result = asyncio.run(_run_cli(
+            project_dir, prompt, model, args.max_loops, args.verbose, registered, wait_timeout, args.no_subagents,
+            stream=args.output_format == "stream-json",
+        ))
+    except Exception as e:  # a harness bug: leave its traceback where the run's other events are
+        import traceback
+        _log_event(project_dir, "crash", {"type": "crash", "error": f"{type(e).__name__}: {e}",
+                                          "traceback": traceback.format_exc()})
+        raise
 
-    if args.output_format == "json":
+    if args.output_format in ("json", "stream-json"):
         print(json.dumps({**result, "project_dir": project_dir}))
     else:
         print_result(result)

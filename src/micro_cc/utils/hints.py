@@ -21,7 +21,7 @@ HINTS = [
     {"text": "ctrl+b lists background processes and watches", "where": (TUI,)},
     {"text": "shift+tab views a subagent's conversation", "where": (TUI,)},
     {"text": "/headless runs one prompt unattended, cron-friendly", "where": BOTH},
-    {"text": "/message-session talks to another running micro-cc session", "where": BOTH},
+    {"text": "Ask it to message another micro-cc session, live or headless", "where": BOTH},
     # skills
     {"text": "/new-skill turns a template or workflow into a skill, ex: your .pptx template", "where": BOTH},
     {"text": "/skills and /mcp list what you have and how to add more", "where": BOTH},
@@ -36,7 +36,8 @@ HINTS = [
     {"text": "esc interrupts the model", "where": (TUI,)},
     {"text": "/keys stores project secrets the model never sees", "where": (TUI,)},
     {"text": "/theme for colors, or edit ~/.micro-cc/theme.json", "where": (TUI,)},
-    {"text": "iterm2 or ghostty for image support", "where": (TUI,)},
+    {"text": "No images? /optimize installs and sets up the best terminal for your OS", "where": (TUI,)},
+    {"text": "/optimize in the terminal sets up the best one for your OS: images, colors, Shift+Enter", "where": (GUI,)},
     {"text": "/reload restarts into edits to micro-cc's own source", "where": (TUI,)},
     {"text": "/update installs the latest micro-cc", "where": (TUI,)},
     # surface specific

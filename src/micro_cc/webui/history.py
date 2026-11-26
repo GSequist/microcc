@@ -1,4 +1,4 @@
-from micro_cc.tools.use_tool_ import resolve_call
+from micro_cc.utils.msg_normalize_ import resolve_call
 
 MAX_OUTPUT_CHARS = 4000
 
