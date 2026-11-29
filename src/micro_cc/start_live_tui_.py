@@ -966,28 +966,33 @@ class MicroTui():
             self.prompt.replace(file_path, (row, at_idx), (row, col))
         self.set_focus(self.prompt)
 
+    def _active_scroll(self):
+        return self.subagent_scroll_view if self._subagent_viewing_target is not None else self.messages_scroll
+
     def action_scroll_messages_up(self, lines: int = 3):
-        self.messages_scroll.scroll_by(-lines)
+        self._active_scroll().scroll_by(-lines)
         self.request_render()
 
     def action_scroll_messages_down(self, lines: int = 3):
-        self.messages_scroll.scroll_by(lines)
+        self._active_scroll().scroll_by(lines)
         self.request_render()
 
     def action_scroll_messages_page_up(self):
-        self.messages_scroll.scroll_by(-self.messages_scroll.viewport_height)
+        sv = self._active_scroll()
+        sv.scroll_by(-sv.viewport_height)
         self.request_render()
 
     def action_scroll_messages_page_down(self):
-        self.messages_scroll.scroll_by(self.messages_scroll.viewport_height)
+        sv = self._active_scroll()
+        sv.scroll_by(sv.viewport_height)
         self.request_render()
 
     def action_scroll_messages_top(self):
-        self.messages_scroll.scroll_to_start()
+        self._active_scroll().scroll_to_start()
         self.request_render()
 
     def action_scroll_messages_bottom(self):
-        self.messages_scroll.scroll_to_end()
+        self._active_scroll().scroll_to_end()
         self.request_render()
 
     # ============================================= prompt mechanics files slash pickers
@@ -1315,6 +1320,10 @@ class MicroTui():
             pass
         finally:
             keep_awake_.hold("turn", False)
+            if self._input_mode in ("question_asked", "awaiting_approval"):
+                # The turn ended (a crash) while its question or approval was on screen: take it down, or the next
+                # answer typed into the dead box would go in as a plain message with no question before it.
+                question_ui_.hide(self)
             self._pending_input = None
             self._finalize_streaming()
             self._set_busy(False)
@@ -1440,17 +1449,21 @@ class MicroTui():
             self._option_panel.set_selected_value(current.value)
         self.request_render()
 
-    def enter_subagent_view(self, target: str) -> None:
-        """Show a subagent's conversation, read off disk, in the message area."""
+    def enter_subagent_view(self, target: str, refresh: bool = False) -> None:
+        """Show a subagent's conversation, read off disk; refresh=True reloads in place, keeping the scroll position."""
+        sv = self.subagent_scroll_view
+        keep = (sv.scroll_top, sv.is_following_end) if refresh else None
         self._subagent_viewing_target = target
         self.subagent_message_list.clear()
-        target_msgs = load_msgs(target)
-        history_msgs = history_mount_(target_msgs)
-        for m in history_msgs:
+        for m in history_mount_(load_msgs(target)):
             self.subagent_message_list.add(MessageRow(m))
-        self.main_split.left = self.subagent_scroll_view
-        self.subagent_scroll_view.scroll_to_end()
-        self.prompt.placeholder = f"message {self._subagent_name(target)} · lands at its next checkpoint"
+        self.main_split.left = sv
+        if keep is None or keep[1]:
+            sv.scroll_to_end()
+        else:
+            sv.scroll_to(keep[0])
+        if not refresh:
+            self.prompt.placeholder = f"message {self._subagent_name(target)} · lands at its next checkpoint"
         self.request_render()
 
     def _subagent_name(self, target: str) -> str:
@@ -1666,7 +1679,8 @@ def start_():
     # One writer per project: a second TUI (or a headless run here) would interleave appends into messages.jsonl.
     holder = claim_writer(project_dir)
     if holder is not None:
-        _real_print(f"micro-cc is already open on {project_dir} (pid {holder}). Close it first, or open another directory.",
+        who = f"pid {holder}" if holder > 0 else "on another machine, or pid unknown"
+        _real_print(f"micro-cc is already open on {project_dir} ({who}). Close it first, or open another directory.",
                     file=sys.stderr)
         return  # a clean return: the supervisor must not read this as a boot failure
     existing_msgs = load_msgs(project_dir)

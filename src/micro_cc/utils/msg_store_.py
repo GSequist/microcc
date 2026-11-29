@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 import threading
-import uuid
+import time
 from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
@@ -16,149 +16,75 @@ from micro_cc.utils.tokenization_simple import CHARS_PER_TOKEN, _approx_tokens, 
 from micro_cc.utils import system_prompt_
 from micro_cc.utils.msg_normalize_ import (
     EPOCH_KEY, INJECTED_HEAD_KEY, UNREADABLE_ROW, WINDOW_KEY, flatten_content_for_search, is_valid_message, log_dropped_message, normalize_message,
-    reconstruct_message, repair_dangling_tool_use, snippet, window_base,
+    reconstruct_message, repair_dangling_tool_use, snippet, storable, window_base,
 )
 from micro_cc.postgres_store import pg_store_
 
 
 def _use_postgres() -> bool:
-    """MICRO_CC_POSTGRES_URL set: every call here goes to Postgres instead of local disk."""
+    """MICRO_CC_POSTGRES_URL: memory, settings, theme and token stats live in Postgres (their modules read this)."""
     return bool(os.getenv("MICRO_CC_POSTGRES_URL"))
 
 
-def _mirror_checkpoint(fn, *args) -> None:
-    """An app mirroring into Postgres (MICRO_CC_MIRROR_POSTGRES_URL, micro-cc itself local): the checkpoint goes there
-    too, so a fresh container starts from the last summary instead of folding the whole history again."""
-    if not os.getenv("MICRO_CC_MIRROR_POSTGRES_URL") or _use_postgres():
-        return
-    try:
-        fn(*args)
-    except Exception as e:
-        print(f"[msg_store_] checkpoint mirror failed for {args[0]}: {e}", file=sys.stderr, flush=True)
+def _replica_on() -> bool:
+    """Either Postgres URL: the conversation is also kept in Postgres. MICRO_CC_MIRROR_POSTGRES_URL alone leaves
+    memory and settings local, for an app that handles those itself (e.g. through memory_store_'s sink)."""
+    return bool(os.getenv("MICRO_CC_POSTGRES_URL") or os.getenv("MICRO_CC_MIRROR_POSTGRES_URL"))
 
 
-# Post-local-write relay (e.g. an embedding app's durable store); errors are logged, not raised.
-_sink: Optional[Callable[[str, list], None]] = None
-
-
-def set_sink(fn) -> None:
-    """Register a post-local-write callback. None to unregister."""
-    global _sink
-    _sink = fn
-
-
-# Per project: how many rows the sink's copy has after its last successful call (hydrate_local_msgs sets it too).
-# Unknown (absent) means: send the whole transcript, which any copy can take (pg_store_.store_msgs appends by COUNT).
-_sink_rows: dict[str, int] = {}
-
-
-def _notify_sink(project_dir: str, msgs: list) -> None:
-    """Give the sink every row its copy lacks: the window when its copy reaches the window's first row, else (or if
-    sending the window fails) the whole transcript; pg_store_.store_msgs appends either past its own COUNT(*)."""
-    if _sink is None:
-        return
-    payload = msgs
-    if msgs and WINDOW_KEY in msgs[0] and _sink_rows.get(project_dir, -1) < msgs[0][WINDOW_KEY]:
-        payload = _all_rows(project_dir)
-    for attempt in (payload, None):
-        try:
-            if attempt is None:  # the window failed: the copy may lack rows before it, so send everything once
-                attempt = _all_rows(project_dir)
-            _sink(project_dir, attempt)
-            _sink_rows[project_dir] = window_base(attempt) + len(attempt)
-            return
-        except Exception as e:
-            _sink_rows.pop(project_dir, None)  # unknown now: the next call sends everything
-            print(f"[msg_store_] sink failed for {project_dir}: {e}", flush=True)
-            if not (msgs and WINDOW_KEY in msgs[0]) or attempt is not payload:
-                return
-
-
-# normalized project path -> its store; a store belongs to the path its project_path.txt names (the dir name is a label).
-_resolved: dict[str, Path] = {}
-
-
-def _claims(normalized: str) -> list[Path]:
-    """Stores whose project_path.txt names this path, newest transcript first."""
-    found = []
-    for mapping in (Path.home() / ".micro-cc" / "projects").glob("*/project_path.txt"):
-        try:
-            if mapping.read_text().strip() == normalized:
-                found.append(mapping.parent)
-        except OSError:
-            continue
-    mtime = lambda d: (d / "messages.jsonl").stat().st_mtime if (d / "messages.jsonl").exists() else d.stat().st_mtime
-    return sorted(found, key=mtime, reverse=True)
+def _storage_path(project_dir: str) -> Path:
+    """~/.micro-cc/projects/{name}_{hash}/ for this project (not created)."""
+    normalized = os.path.abspath(os.path.expanduser(project_dir))
+    folder_name = os.path.basename(normalized) or "root"
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in folder_name)
+    return Path.home() / ".micro-cc" / "projects" / f"{safe_name}_{project_hash(normalized)}"
 
 
 def _get_storage_dir(project_dir: str) -> Path:
-    """~/.micro-cc/projects/<store>/ whose project_path.txt names this project; created as {name}_{hash} if none."""
-    normalized = os.path.abspath(os.path.expanduser(project_dir))
-    projects_dir = Path.home() / ".micro-cc" / "projects"
-    cached = _resolved.get(normalized)
-    if cached is not None and cached.parent == projects_dir and cached.is_dir():
-        return cached
-
-    folder_name = os.path.basename(normalized) or "root"
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in folder_name)
-    hashed = projects_dir / f"{safe_name}_{project_hash(normalized)}"
-
-    claims = _claims(normalized)
-    if len(claims) > 1:
-        print(f"[msg_store_] {len(claims)} stores claim {normalized}; using {claims[0].name}, ignoring "
-              f"{', '.join(d.name for d in claims[1:])}", file=sys.stderr, flush=True)
-    if claims:
-        storage_dir = claims[0]
-    elif hashed.is_dir() and not (hashed / "project_path.txt").exists():
-        storage_dir = hashed  # legacy store without a mapping file
-    else:
-        # The hash name is taken only when that store was relinked to another path.
-        storage_dir = hashed if not hashed.exists() else projects_dir / f"{safe_name}_{uuid.uuid4().hex[:16]}"
-        storage_dir.mkdir(parents=True, exist_ok=True)
-    mapping = storage_dir / "project_path.txt"
-    if not mapping.exists():
-        mapping.write_text(normalized)
-    _resolved[normalized] = storage_dir
+    """~/.micro-cc/projects/{name}_{hash}/ for this project, created on first use."""
+    storage_dir = _storage_path(project_dir)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    mapping_file = storage_dir / "project_path.txt"  # informational: which folder this store belongs to
+    if not mapping_file.exists():
+        mapping_file.write_text(os.path.abspath(os.path.expanduser(project_dir)))
     return storage_dir
 
 
 def relink(old_dir: str, new_dir: str) -> str:
-    """Point old_dir's history at new_dir (a moved project folder); returns a one-line report."""
+    """Move old_dir's store to new_dir's hash name (a moved project folder); returns a one-line report."""
     old = os.path.abspath(os.path.expanduser(old_dir))
     new = os.path.abspath(os.path.expanduser(new_dir))
-    if old == new:
-        return f"nothing to do: {old} is already linked to itself"
-    if _use_postgres():
-        return "relink is local-only: the Postgres store keys history by the original path's hash"
-    sources = _claims(old)
-    if not sources:
-        return f"no micro-cc history found for {old}"
-    source = sources[0]
-    stubs = _claims(new)
-    for stub in stubs:
-        transcript = stub / "messages.jsonl"
-        if transcript.exists() and transcript.stat().st_size > 0:
-            return f"{new} already has its own history ({stub.name}); move that store aside first"
+    if _replica_on():
+        return "relink is local-only: the Postgres copy keys history by the original path's hash"
+    source, target = _storage_path(old), _storage_path(new)
+    if source == target:
+        return f"nothing to do: {old} and {new} share one store"
+    if not source.is_dir():
+        return f"no micro-cc history for {old} (expected {source})"
+    transcript = target / "messages.jsonl"
+    if transcript.exists() and transcript.stat().st_size > 0:
+        return f"{new} already has its own history ({target.name}); move that store aside first"
 
     # Refuse while a live micro-cc writes either store.
     fds = []
     try:
-        for d in [source, *stubs]:
+        for d in (source, target):
+            if not d.is_dir():
+                continue
             fd = os.open(d / "writer.lock", os.O_RDWR | os.O_CREAT, 0o644)
             fds.append(fd)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return f"{d.name} is in use by a running micro-cc; close it first"
-        for stub in stubs:  # the empty store a launch in the new folder created
-            shutil.rmtree(stub)
-        (source / "project_path.txt").write_text(new)
+        if target.is_dir():
+            shutil.rmtree(target)  # the empty store a launch in the new folder created
+        source.rename(target)
+        (target / "project_path.txt").write_text(new)
     finally:
         for fd in fds:
             os.close(fd)
-    _resolved.pop(old, None)
-    _resolved.pop(new, None)
-    return f"relinked {source.name}: {old} -> {new}"
+    return f"relinked: {source.name} -> {target.name} ({new})"
 
 
 # One RLock per project_dir: the TUI loop and the /gui uvicorn thread share this state.
@@ -179,9 +105,9 @@ _leases: dict[str, int] = {}
 
 
 def claim_writer(project_dir: str) -> int | None:
-    """Take the project's single-writer lease: None when held by this process, else the holder's pid (-1 unknown)."""
-    if _use_postgres():
-        return None
+    """Take the project's single-writer lease: None when held by this process, else the holder's pid (-1 unknown,
+    e.g. a process on another machine holding its Postgres lock). With the Postgres copy on, the lease is also
+    taken there, and the local file and the copy are brought level before anything reads them."""
     storage_dir = _get_storage_dir(project_dir)
     if str(storage_dir) in _leases:
         return None
@@ -192,15 +118,44 @@ def claim_writer(project_dir: str) -> int | None:
         holder = os.read(fd, 32).decode(errors="replace").strip()
         os.close(fd)
         return int(holder) if holder.isdigit() else -1
+    if _replica_on():
+        try:
+            conn = pg_store_.take_lease(project_dir)
+        except Exception:
+            os.close(fd)
+            raise
+        if conn is None:
+            os.close(fd)
+            return -1
+        _replicas[project_dir] = conn
     os.ftruncate(fd, 0)
     os.write(fd, str(os.getpid()).encode())
     _leases[str(storage_dir)] = fd
     _persisted.pop(project_dir, None)  # recounted as the writer, which also cuts a torn last line
+    if _replica_on():
+        try:
+            _sync_with_replica(project_dir)
+        except Exception:
+            _replicas.pop(project_dir).close()
+            os.close(_leases.pop(str(storage_dir)))
+            raise
     return None
 
 
 def release_writer(project_dir: str) -> None:
-    """Give up this process's writer lease on the project (an app done with it); the next write takes it again."""
+    """Give up this process's writer lease on the project (an app done with it); the next write takes it again.
+    The Postgres copy is sent what it still lacks first, then its lock is dropped."""
+    if project_dir in _replicas:
+        try:
+            _replicate(project_dir)
+        except Exception as e:
+            print(f"[msg_store_] {e}", file=sys.stderr, flush=True)
+        conn = _replicas.pop(project_dir)
+        _replica_rows.pop(project_dir, None)
+        try:
+            conn.close()
+        except Exception:
+            pass
     fd = _leases.pop(str(_get_storage_dir(project_dir)), None)
     if fd is not None:
         os.close(fd)
@@ -278,15 +233,19 @@ def _lines_from_end(project_dir: str, end: int):
     if end <= 0:
         return
     with open(_get_storage_dir(project_dir) / "messages.jsonl", "rb") as f:
-        pos, carry = end - 1, b""  # end - 1 drops the last newline, so every piece split out below is a whole line
+        pos, tail = end - 1, []  # end - 1 drops the last newline, so every piece split out below is a whole line
         while pos > 0:
             step = min(1 << 20, pos)
             pos -= step
             f.seek(pos)
-            parts = (f.read(step) + carry).split(b"\n")
-            carry = parts[0]  # the start of a line that began in an earlier chunk
-            yield from reversed(parts[1:])
-        yield carry
+            parts = f.read(step).split(b"\n")
+            # tail: pieces of the line this chunk ends, newest first; joined once, so a 50 MB row is read in linear time
+            tail.append(parts[-1])
+            if len(parts) > 1:
+                yield b"".join(reversed(tail))
+                yield from reversed(parts[1:-1])
+                tail = [parts[0]]  # the end of a line that began in an earlier chunk
+        yield b"".join(reversed(tail))
 
 
 def _parse_row(project_dir: str, line: bytes) -> dict:
@@ -308,58 +267,172 @@ def _last_rows(project_dir: str, end: int, count: int) -> list:
     return [_parse_row(project_dir, line) for line in reversed(lines)]
 
 
-def _all_rows(project_dir: str) -> list:
-    """Every stored row from row 0, reconstructed, unrepaired: a sink's whole copy, the approval gate's fallback."""
-    if _use_postgres():
-        return [reconstruct_message(m) for m in pg_store_.read_raw(project_dir, 0)]
-    with _get_lock(project_dir):
-        rows, end = _on_disk(project_dir)
-        return [reconstruct_message(m) for m in _last_rows(project_dir, end, rows)]
-
-
-def _rewrite_all(project_dir: str, msgs: list) -> None:
-    """Replace messages.jsonl with msgs atomically (tmp file + os.replace). Caller holds the lock."""
+def _rewrite_all(project_dir: str, msgs: list, raw: bool = False) -> None:
+    """Replace messages.jsonl with msgs atomically (tmp file + os.replace). Caller holds the lock. raw: rows exactly as
+    stored elsewhere (the Postgres copy), a broken one included, so load_msgs repairs them as it does local rows."""
     jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
-    _atomic_write_text(jsonl_path, "".join(json.dumps(normalize_message(m)) + "\n" for m in msgs))
+    _atomic_write_text(jsonl_path, "".join(json.dumps(m if raw else normalize_message(m)) + "\n" for m in msgs))
     _persisted[project_dir] = (len(msgs), jsonl_path.stat().st_size)
     _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
-    if msgs:
+    if msgs and not raw:
         msgs[0][EPOCH_KEY] = _rewinds[project_dir]  # the list that replaced the rows is the current one
 
 
-def hydrate_local_msgs(project_dir: str, msgs: list) -> None:
-    """Seed local jsonl from an embedding app's durable copy (the sink's own store). Does not notify the sink, and
-    records that the sink's copy has all len(msgs) rows, so the sink is sent only new rows from here on."""
-    _require_writer(project_dir)
+# ---------------------------------------------------------------------------
+# The Postgres copy (either Postgres URL). messages.jsonl stays the working copy: every read is local, every write
+# goes there first, then to Postgres. The copy is written only by the process holding the project's lease there.
+# ---------------------------------------------------------------------------
+
+# Per project this process writes: the connection holding its Postgres lock, and how many local rows the copy is
+# known to have (absent: unknown, so the next send asks the copy where it ends and checks it ends on our row).
+_replicas: dict[str, object] = {}
+_replica_rows: dict[str, int] = {}
+_RETRY_WAITS = (0, 1, 3)  # seconds before each send attempt: a blip passes, an outage fails within ~4 s
+
+
+def _stale_marker(project_dir: str) -> Path:
+    """Present while the copy holds rows the local file no longer has (a cut or replace that didn't reach it): the
+    next send, or claim, replaces the copy with the local file instead of trusting it. A file, so a crash keeps it."""
+    return _get_storage_dir(project_dir) / "replica_stale"
+
+
+def _local_checkpoints(project_dir: str) -> tuple[list, dict | None]:
+    """(the fold log, the current checkpoint record) as stored locally."""
+    storage_dir = _get_storage_dir(project_dir)
+    log = []
+    try:
+        lines = (storage_dir / "checkpoints.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            log.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue  # a torn last line
+    try:
+        current = json.loads((storage_dir / "summary.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        current = None
+    return log, current
+
+
+def _sync_with_replica(project_dir: str) -> None:
+    """At claim: level the local file and the copy. The copy ending on the same row as some local row: send it the
+    local rows past that (a send that failed last time). Otherwise the copy has rows this machine never had (another
+    machine, a wiped container): it replaces the local file, its checkpoints with it. Caller holds the lease."""
+    conn = _replicas[project_dir]
+    storage_dir = _get_storage_dir(project_dir)
     with _get_lock(project_dir):
-        _rewrite_all(project_dir, msgs)
-        storage_dir = _get_storage_dir(project_dir)
-        if os.getenv("MICRO_CC_MIRROR_POSTGRES_URL"):
-            # The summaries come from the same place as the rows: Postgres. The newest one is the current checkpoint.
-            log = [c for c in pg_store_.load_checkpoint_log(project_dir) if c.get("as_of_index", 0) <= len(msgs)]
+        local, end = _on_disk(project_dir)
+        remote, last = pg_store_.replica_state(conn, project_dir)
+        if _stale_marker(project_dir).exists():
+            pg_store_.replace_rows(conn, project_dir, _last_rows(project_dir, end, local))
+            pg_store_.set_checkpoints(project_dir, *_local_checkpoints(project_dir))
+            _stale_marker(project_dir).unlink()
+        elif remote <= local and (remote == 0 or storable(_last_rows(project_dir, end, local - remote + 1)[0]) == last):
+            if local > remote:
+                pg_store_.append_rows(conn, project_dir, remote, _last_rows(project_dir, end, local - remote))
+            log, current = _local_checkpoints(project_dir)
+            if log != pg_store_.load_checkpoint_log(project_dir) or current != pg_store_.load_checkpoint(project_dir):
+                pg_store_.set_checkpoints(project_dir, log, current)
+        else:
+            rows = pg_store_.read_rows(conn, project_dir)
+            _rewrite_all(project_dir, rows, raw=True)
+            log = [c for c in pg_store_.load_checkpoint_log(project_dir) if c.get("as_of_index", 0) <= len(rows)]
+            current = pg_store_.load_checkpoint(project_dir)
+            if current is None or current["as_of_index"] > len(rows):
+                current = log[-1] if log else None
             (storage_dir / "checkpoints.jsonl").unlink(missing_ok=True)
             (storage_dir / "summary.json").unlink(missing_ok=True)
             if log:
                 _atomic_write_text(storage_dir / "checkpoints.jsonl", "".join(json.dumps(c) + "\n" for c in log))
-                _atomic_write_text(storage_dir / "summary.json", json.dumps(log[-1]))
-        else:
-            checkpoint = load_checkpoint(project_dir)
-            if checkpoint and checkpoint["as_of_index"] > len(msgs):  # a summary of rows this copy doesn't have
-                erase_checkpoint(project_dir)
-    _sink_rows[project_dir] = len(msgs)
+            if current:
+                _atomic_write_text(storage_dir / "summary.json", json.dumps(current))
+        _replica_rows[project_dir] = _on_disk(project_dir)[0]
+
+
+def _replica_conn(project_dir: str):
+    """The lease connection; after it dropped, the lock taken again (refused if another writer took it meanwhile)."""
+    conn = _replicas[project_dir]
+    if conn.closed or conn.broken:
+        conn = pg_store_.take_lease(project_dir)
+        if conn is None:
+            raise pg_store_.ReplicaConflict(f"another process took the Postgres writer lock of {project_dir}")
+        _replicas[project_dir] = conn
+        _replica_rows.pop(project_dir, None)  # ask the copy where it ends
+    return conn
+
+
+def _replicate(project_dir: str) -> None:
+    """Send the copy what the local file has past it: appended past its end, or the whole file when a cut or replace
+    didn't reach it. Retried; then raised, the rows staying on local disk for the next write or claim to send.
+    ReplicaConflict (the copy changed under this writer) is raised at once and nothing is overwritten."""
+    if project_dir not in _replicas:
+        return
+    error = None
+    for wait in _RETRY_WAITS:
+        time.sleep(wait)
+        try:
+            conn = _replica_conn(project_dir)
+            with _get_lock(project_dir):
+                local, end = _on_disk(project_dir)
+                if _stale_marker(project_dir).exists():
+                    pg_store_.replace_rows(conn, project_dir, _last_rows(project_dir, end, local))
+                    _stale_marker(project_dir).unlink()
+                else:
+                    have = _replica_rows.get(project_dir)
+                    if have is None:
+                        have, last = pg_store_.replica_state(conn, project_dir)
+                        if have > local or (have and storable(_last_rows(project_dir, end, local - have + 1)[0]) != last):
+                            raise pg_store_.ReplicaConflict(
+                                f"Postgres copy of {project_dir} ({have} rows) no longer matches this machine's ({local})")
+                    if local > have:
+                        pg_store_.append_rows(conn, project_dir, have, _last_rows(project_dir, end, local - have))
+                _replica_rows[project_dir] = local
+            return
+        except pg_store_.ReplicaConflict:
+            _replica_rows.pop(project_dir, None)
+            raise
+        except Exception as e:
+            _replica_rows.pop(project_dir, None)
+            error = e
+    raise RuntimeError(f"Postgres copy of {project_dir} not updated ({type(error).__name__}: {error}); "
+                       "the rows are on local disk and are sent with the next write")
+
+
+def _replica_cut(project_dir: str, cut_idx: int) -> None:
+    """Cut the copy like the local file; if that fails, mark it stale so the next send replaces it."""
+    if project_dir not in _replicas:
+        return
+    try:
+        pg_store_.cut_rows(_replica_conn(project_dir), project_dir, cut_idx)
+        if _replica_rows.get(project_dir, 0) > cut_idx:
+            _replica_rows[project_dir] = cut_idx
+    except Exception as e:
+        _stale_marker(project_dir).touch()
+        print(f"[msg_store_] Postgres copy of {project_dir} not cut ({e}); the next write replaces it",
+              file=sys.stderr, flush=True)
+
+
+def _replica_checkpoints(project_dir: str) -> None:
+    """Make the copy's fold log and checkpoint the local ones (after a rewind or erase). A failure is logged: the next
+    claim compares them and sends the local ones."""
+    if project_dir not in _replicas:
+        return
+    try:
+        pg_store_.set_checkpoints(project_dir, *_local_checkpoints(project_dir))
+    except Exception as e:
+        print(f"[msg_store_] Postgres checkpoints of {project_dir} not updated: {e}", file=sys.stderr, flush=True)
 
 
 def store_msgs(project_dir: str, msgs: list) -> None:
-    """Persist msgs: append the rows past what is stored (Postgres: insert them). msgs[i] is row window_base(msgs) + i."""
+    """Persist msgs: append the rows past what is stored, then send them to the Postgres copy (when on).
+    msgs[i] is row window_base(msgs) + i."""
     if msgs and msgs[0].get(EPOCH_KEY, _rewinds.get(project_dir, 0)) != _rewinds.get(project_dir, 0):
         # Rows were cut, erased or replaced after this list was loaded: its rows past the cut would come back.
         raise RuntimeError(f"history of {project_dir} was rewound or replaced since this list was loaded; reload it")
-    if _use_postgres():
-        return pg_store_.store_msgs(project_dir, msgs)
 
     _require_writer(project_dir)
-    # Sink notified after the lock is released, not while held.
-    wrote = False
     with _get_lock(project_dir):
         known, end = _on_disk(project_dir)
         base = window_base(msgs)  # 0 for a whole list, the row msgs[0] is for a window from load_msgs
@@ -370,18 +443,24 @@ def store_msgs(project_dir: str, msgs: list) -> None:
                 raise RuntimeError(f"history of {project_dir} changed under this list (rows {base}.."
                                    f"{base + len(msgs)}, {known} stored); reload it before storing")
             _rewrite_all(project_dir, msgs)
-            wrote = True
+            if project_dir in _replicas:
+                _stale_marker(project_dir).touch()  # the copy is replaced, not appended to
         else:
             new_tail = msgs[known - base:]
             if new_tail:
                 text = "".join(json.dumps(normalize_message(msg)) + "\n" for msg in new_tail).encode()
-                with open(_get_storage_dir(project_dir) / "messages.jsonl", "ab") as f:
-                    f.write(text)
+                try:
+                    with open(_get_storage_dir(project_dir) / "messages.jsonl", "ab") as f:
+                        f.write(text)
+                except OSError:
+                    # Disk full, quota: part of text may be on disk. Recount on the next write, which keeps the
+                    # whole rows and cuts the torn one, so no later row is glued onto half a line.
+                    _persisted.pop(project_dir, None)
+                    raise
                 _persisted[project_dir] = (base + len(msgs), end + len(text))
-                wrote = True
 
-    if wrote:
-        _notify_sink(project_dir, msgs)
+    # Also with nothing new: whatever an earlier failed send left the copy lacking goes now (a no-op when level).
+    _replicate(project_dir)
 
 
 def load_msgs(project_dir: str) -> list:
@@ -391,18 +470,12 @@ def load_msgs(project_dir: str) -> list:
     before the checkpoint so it is never empty (that row is in the summary; the loop skips it). From row 0 before
     the first checkpoint, or with an old checkpoint that has no system_state yet (the next fold writes it)."""
     with _get_lock(project_dir):
-        if _use_postgres():
-            total = pg_store_.row_count(project_dir)
-        else:
-            total, end = _on_disk(project_dir)
+        total, end = _on_disk(project_dir)
         checkpoint = load_checkpoint(project_dir)
         first_row = 0
         if checkpoint and "system_state" in checkpoint and 0 < checkpoint["as_of_index"] <= total:
             first_row = checkpoint["as_of_index"] - 1
-        if _use_postgres():
-            rows = pg_store_.read_raw(project_dir, first_row)
-        else:
-            rows = _last_rows(project_dir, end, total - first_row)
+        rows = _last_rows(project_dir, end, total - first_row)
 
     # A placeholder, not a gap: msgs[i] must stay row first_row + i.
     bad = {i for i, m in enumerate(rows) if not is_valid_message(m)}
@@ -438,57 +511,42 @@ def _typed_text(m: dict) -> str:
 def last_typed_request(project_dir: str) -> str:
     """The newest message the user typed, searched from the end of the whole transcript (the approval gate, when the
     loaded window has none); stops at the first one."""
-    if _use_postgres():
-        rows = (reconstruct_message(m) for m in reversed(pg_store_.read_raw(project_dir, 0)))
-    else:
-        with _get_lock(project_dir):
-            _, end = _on_disk(project_dir)
-        rows = (_parse_row(project_dir, line) for line in _lines_from_end(project_dir, end))
+    with _get_lock(project_dir):
+        _, end = _on_disk(project_dir)
+    rows = (_parse_row(project_dir, line) for line in _lines_from_end(project_dir, end))
     return next((t for t in map(_typed_text, rows) if t), "")
 
 
 def rewind_msgs(project_dir: str, cut_idx: int) -> list:
-    """Keep rows [0, cut_idx), cutting the file (never rewriting it), and return the new window. The checkpoint goes
-    back to the newest one at or before the cut (checkpoints.jsonl), so a rewind past a fold keeps an earlier summary."""
-    if not _use_postgres():
-        _require_writer(project_dir)  # before anything changes: a process that may not write changes nothing
+    """Keep rows [0, cut_idx), cutting the file (never rewriting it), and the Postgres copy the same way; returns the
+    new window. The checkpoint goes back to the newest one at or before the cut (checkpoints.jsonl), so a rewind
+    past a fold keeps an earlier summary."""
+    _require_writer(project_dir)  # before anything changes: a process that may not write changes nothing
     _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1  # a fold running now must not store its checkpoint
     rewind_checkpoint(project_dir, cut_idx)  # first: a summary at or before the cut is valid before and after it
-    if _use_postgres():
-        pg_store_.truncate_rows(project_dir, cut_idx)
-    else:
-        jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
-        with _get_lock(project_dir):
-            rows, _ = _on_disk(project_dir)
-            if 0 <= cut_idx < rows:
-                with open(jsonl_path, "rb") as f:  # the byte where row cut_idx starts: one forward pass
-                    cut_at = sum(len(line) for _, line in zip(range(cut_idx), f))
-                os.truncate(jsonl_path, cut_at)
-                _persisted[project_dir] = (cut_idx, cut_at)
-        if os.getenv("MICRO_CC_MIRROR_POSTGRES_URL") and _sink is not None:
-            # A Postgres mirror is cut the same way (deleting from the row), not rewritten whole.
-            _mirror_checkpoint(pg_store_.truncate_rows, project_dir, cut_idx)
-            _sink_rows[project_dir] = min(_sink_rows.get(project_dir, 0), cut_idx)
+    jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
+    with _get_lock(project_dir):
+        rows, _ = _on_disk(project_dir)
+        if 0 <= cut_idx < rows:
+            with open(jsonl_path, "rb") as f:  # the byte where row cut_idx starts: one forward pass
+                cut_at = sum(len(line) for _, line in zip(range(cut_idx), f))
+            os.truncate(jsonl_path, cut_at)
+            _persisted[project_dir] = (cut_idx, cut_at)
+    _replica_cut(project_dir, cut_idx)
     kept = load_msgs(project_dir)
-    store_msgs(project_dir, kept)  # stores the answer repair gave a call the cut left unanswered
-    if not _use_postgres() and _sink is not None and not os.getenv("MICRO_CC_MIRROR_POSTGRES_URL"):
-        # Any other sink's copy must lose the cut rows too: a whole list (no WINDOW_KEY) replaces what it stored.
-        _notify_sink(project_dir, _all_rows(project_dir))
+    store_msgs(project_dir, kept)  # stores the answer repair gave a call the cut left unanswered; sends a missed cut
     return kept
 
 
 def erase_msgs(project_dir: str) -> None:
-    """Clear conversation history for project."""
-    _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
-    if _use_postgres():
-        return pg_store_.erase_msgs(project_dir)
-
+    """Clear conversation history for project (and its Postgres copy)."""
     _require_writer(project_dir)
+    _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
     with _get_lock(project_dir):
         (_get_storage_dir(project_dir) / "messages.jsonl").unlink(missing_ok=True)
         _persisted[project_dir] = (0, 0)
-
-    _notify_sink(project_dir, [])
+    _replica_cut(project_dir, 0)
+    _replicate(project_dir)  # a cut that failed is retried as a replace here, and raised if that fails too
 
 
 # ---------------------------------------------------------------------------
@@ -497,9 +555,6 @@ def erase_msgs(project_dir: str) -> None:
 
 def load_summary(project_dir: str) -> str:
     """Load conversation summary if it exists."""
-    if _use_postgres():
-        return pg_store_.load_summary(project_dir)
-
     storage_dir = _get_storage_dir(project_dir)
     summary_path = storage_dir / "summary.json"
     if not summary_path.exists():
@@ -540,11 +595,8 @@ def note_resume(project_dir: str, tail_len: int) -> int:
 
 
 def load_checkpoint(project_dir: str) -> dict | None:
-    """{content, as_of_index, folded_tokens[, system_state]} from summary.json or the Postgres row; None if absent
-    or old-format. system_state (the system-prompt sections as of as_of_index) is what lets load_msgs start there."""
-    if _use_postgres():
-        return pg_store_.load_checkpoint(project_dir)
-
+    """{content, as_of_index, folded_tokens[, system_state]} from summary.json; None if absent or old-format.
+    system_state (the system-prompt sections as of as_of_index) is what lets load_msgs start there."""
     summary_path = _get_storage_dir(project_dir) / "summary.json"
     try:
         data = json.loads(summary_path.read_text())
@@ -560,30 +612,28 @@ def load_checkpoint(project_dir: str) -> dict | None:
 
 def store_checkpoint(project_dir: str, summary: str, as_of_index: int, folded_tokens: int = 0,
                      system_state: dict | None = None) -> None:
-    """Write the current checkpoint (summary.json or the Postgres row) and append it to the fold log rewind reads."""
-    if _use_postgres():
-        return pg_store_.store_checkpoint(project_dir, summary, as_of_index, folded_tokens, system_state)
-
+    """Write the current checkpoint (summary.json) and append it to the fold log rewind reads; the Postgres copy too."""
     storage_dir = _get_storage_dir(project_dir)
-    record = json.dumps({
+    entry = {
         "content": summary,
         "as_of_index": as_of_index,
         "folded_tokens": folded_tokens,
         "system_state": system_state,
         "ts": datetime.datetime.now().isoformat(),
-    })
+    }
+    record = json.dumps(entry)
     with open(storage_dir / "checkpoints.jsonl", "a") as f:
         f.write(record + "\n")  # first: a crash before summary.json leaves a log entry nothing points to, harmless
     _atomic_write_text(storage_dir / "summary.json", record)
-    _mirror_checkpoint(pg_store_.store_checkpoint, project_dir, summary, as_of_index, folded_tokens, system_state)
+    if project_dir in _replicas:
+        try:
+            pg_store_.store_checkpoint(project_dir, entry)
+        except Exception as e:  # the next claim finds the local log ahead and sends it
+            print(f"[msg_store_] Postgres checkpoint of {project_dir} not stored: {e}", file=sys.stderr, flush=True)
 
 
 def rewind_checkpoint(project_dir: str, cut_idx: int) -> None:
     """After a rewind to cut_idx: the newest fold at or before it becomes the checkpoint again, else none."""
-    if _use_postgres():
-        return pg_store_.rewind_checkpoint(project_dir, cut_idx)
-    _mirror_checkpoint(pg_store_.rewind_checkpoint, project_dir, cut_idx)
-
     storage_dir = _get_storage_dir(project_dir)
     log_path = storage_dir / "checkpoints.jsonl"
     try:
@@ -605,6 +655,7 @@ def rewind_checkpoint(project_dir: str, cut_idx: int) -> None:
         return
     _atomic_write_text(log_path, "".join(line + "\n" for line in kept))
     _atomic_write_text(storage_dir / "summary.json", kept[-1])
+    _replica_checkpoints(project_dir)
 
 
 # Projects with a compaction in flight.
@@ -669,8 +720,6 @@ async def compact_checkpoint(project_dir: str, msgs: list, as_of_index: int, mod
 
 def search_msgs(project_dir: str, query: str, limit: int = 10) -> list[dict]:
     """Substring search over every stored row, streamed, newest first: [{index (absolute row), role, snippet}]."""
-    if _use_postgres():
-        return pg_store_.search_msgs(project_dir, query, limit)
     if not query:
         return []
     jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
@@ -692,15 +741,9 @@ def search_msgs(project_dir: str, query: str, limit: int = 10) -> list[dict]:
 
 
 def erase_summary(project_dir: str) -> None:
-    """Delete conversation summary."""
-    if _use_postgres():
-        return pg_store_.erase_summary(project_dir)
-
-    storage_dir = _get_storage_dir(project_dir)
-    summary_path = storage_dir / "summary.json"
-    if summary_path.exists():
-        summary_path.unlink()
-    _mirror_checkpoint(pg_store_.erase_summary, project_dir)
+    """Delete conversation summary (the Postgres copy follows the local log and checkpoint)."""
+    (_get_storage_dir(project_dir) / "summary.json").unlink(missing_ok=True)
+    _replica_checkpoints(project_dir)
 
 
 def _strip_images_for_summary(content):
@@ -724,9 +767,8 @@ def _strip_images_for_summary(content):
 
 def erase_checkpoint(project_dir: str) -> None:
     """The current checkpoint and the fold log; separate name so /clear reads as erasing both."""
+    (_get_storage_dir(project_dir) / "checkpoints.jsonl").unlink(missing_ok=True)
     erase_summary(project_dir)
-    if not _use_postgres():
-        (_get_storage_dir(project_dir) / "checkpoints.jsonl").unlink(missing_ok=True)
 
 
 def store_memory_review_recap(project_dir: str, recap: str) -> None:

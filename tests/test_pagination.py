@@ -1,7 +1,7 @@
 """Windowed load: load_msgs parses only the rows from the checkpoint on (opening one already-folded row before it, so
 it is never empty), reading messages.jsonl backwards from its end; search_msgs still reads every row. Rewind cuts the
 file. The model is sent exactly what a whole-transcript load sends. Real: msg_store_, claude_loop_, the web server.
-Postgres tests (and the embedding-app mirror flow) run when MICRO_CC_TEST_POSTGRES_URL is set.
+The same tests run with the Postgres copy on when MICRO_CC_TEST_POSTGRES_URL is set.
 """
 
 import json
@@ -25,7 +25,7 @@ from micro_cc.utils import msg_store_, system_prompt_  # noqa: E402
 from micro_cc.utils.helpers import project_hash  # noqa: E402
 from micro_cc.utils.msg_normalize_ import WINDOW_KEY, window_base  # noqa: E402
 from micro_cc.utils.msg_store_ import (  # noqa: E402
-    _all_rows, _get_storage_dir, load_checkpoint, load_msgs, rewind_msgs, search_msgs, store_checkpoint, store_msgs,
+    _get_storage_dir, load_checkpoint, load_msgs, rewind_msgs, search_msgs, store_checkpoint, store_msgs,
 )
 from micro_cc.utils.system_prompt_ import HEAD_KEY, PATCH_KEY  # noqa: E402
 from test_use_tool_dispatcher import LoopCase, Scripted, final  # noqa: E402
@@ -44,6 +44,12 @@ def transcript(n: int) -> list:
             row[PATCH_KEY] = {"date": "Tuesday"}
         rows.append(row)
     return rows
+
+
+def _all_rows(pd: str) -> list:
+    """Every row in messages.jsonl, as stored (a broken one as its placeholder)."""
+    path = _get_storage_dir(pd) / "messages.jsonl"
+    return [msg_store_._parse_row(pd, line) for line in path.read_bytes().splitlines()] if path.exists() else []
 
 
 def fold(pd: str, rows: list, at: int, summary: str = "summary") -> None:
@@ -306,20 +312,6 @@ class EmbeddingTests(LoopCase):
         store_msgs(self.pd, transcript(4))  # an app's own copy, or a list rewound in memory: replace, as before
         self.assertEqual([m["content"] for m in load_msgs(self.pd)], [f"row {i}" for i in range(4)])
 
-    def test_the_sink_gets_the_window_and_the_rows_it_lacks(self):
-        rows = transcript(30)
-        store_msgs(self.pd, rows)
-        fold(self.pd, rows, 20)
-        got = []
-        msg_store_.set_sink(lambda _pd, msgs: got.append((window_base(msgs), len(msgs))))
-        self.addCleanup(msg_store_.set_sink, None)
-        msgs = load_msgs(self.pd)
-        msgs.append({"role": "user", "content": "row 30"})
-        store_msgs(self.pd, msgs)  # no hydrate in this process: the sink's extent is unknown, it gets everything once
-        msgs.append({"role": "assistant", "content": "row 31"})
-        store_msgs(self.pd, msgs)  # from then on just the window
-        self.assertEqual(got, [(0, 31), (19, 13)])
-
     def test_the_gate_sees_a_request_older_than_the_window(self):
         from micro_cc.utils.gate_check_ import _last_user_text, _request_before_window
         rows = [{"role": "user", "content": "deploy the site"}]
@@ -340,121 +332,10 @@ class EmbeddingTests(LoopCase):
 
 
 @unittest.skipUnless(PG_URL, "set MICRO_CC_TEST_POSTGRES_URL to run against Postgres")
-class OrchestratorFlowTests(LoopCase):
-    """An embedding app's calls: hydrate from Postgres, run_headless locally, mirror every store back."""
-
-    def setUp(self):
-        super().setUp()
-        env = patch.dict(os.environ, {"MICRO_CC_MIRROR_POSTGRES_URL": PG_URL, "MICRO_CC_POSTGRES_URL": ""})
-        env.start()
-        self.addCleanup(env.stop)
-        self.pd = tempfile.mkdtemp()
-        self.addCleanup(self.wipe)
-        msg_store_.set_sink(lambda pd, msgs: pg_store_.store_msgs(pd, msgs))
-        self.addCleanup(msg_store_.set_sink, None)
-
-    def wipe(self):
-        with pg_store_._connect() as conn:
-            for table in ("micro_cc_checkpoints", "micro_cc_messages", "micro_cc_sessions"):
-                conn.execute(f"DELETE FROM {table} WHERE project_hash = %s", (project_hash(self.pd),))
-
-    async def test_two_tickets_in_one_process(self):
-        from micro_cc import start_headless_ as headless
-        for n, reply in enumerate(["STATUS: DONE — one", "STATUS: DONE — two"]):
-            msg_store_.hydrate_local_msgs(self.pd, pg_store_.load_msgs(self.pd))  # microcc_bridge.hydrate
-            with patch("micro_cc.claude_loop_.model_call", Scripted(final(reply))):
-                result = await headless.run_headless(self.pd, f"ticket {n}", wait_timeout=0)
-            self.assertEqual(result["status"], "DONE")
-        mirrored = [m["content"] for m in pg_store_.load_msgs(self.pd)]
-        self.assertEqual(len(mirrored), 4)
-        self.assertEqual(mirrored[-1], "STATUS: DONE — two")
-        self.assertEqual(mirrored, [m["content"] for m in _all_rows(self.pd)])  # Postgres = local
-
-
-    def test_a_fresh_container_starts_from_the_last_summary(self):
-        """The cron case: the container (and its local summary.json) is gone after every run."""
-        import shutil
-        rows = transcript(30)
-        msg_store_.hydrate_local_msgs(self.pd, [])
-        store_msgs(self.pd, rows)  # ticket 1: the sink mirrors the rows
-        fold(self.pd, rows, 20)  # ticket 1 folds: the checkpoint is mirrored too
-        self.assertEqual(pg_store_.load_checkpoint(self.pd)["as_of_index"], 20)
-        msg_store_.release_writer(self.pd)
-        shutil.rmtree(_get_storage_dir(self.pd))  # the container is wiped
-        msg_store_.hydrate_local_msgs(self.pd, pg_store_.load_msgs(self.pd))  # ticket 2
-        self.assertEqual(load_checkpoint(self.pd)["content"], "summary")
-        self.assertEqual(window_base(load_msgs(self.pd)), 19)  # paged from the summary, nothing to fold again
-        rewind_msgs(self.pd, 15)  # a rewind below the summary reaches Postgres too
-        self.assertIsNone(pg_store_.load_checkpoint(self.pd))
-
-
-@unittest.skipUnless(PG_URL, "set MICRO_CC_TEST_POSTGRES_URL to run against Postgres")
-class WindowedMirrorTests(OrchestratorFlowTests):
-    """The same flow on a history past its first summary: local runs paged, the Postgres copy complete."""
-
-    def setUp(self):
-        super().setUp()
-        self.failing = False
-
-        def sink(pd, msgs):
-            if self.failing:
-                raise ConnectionError("postgres down")
-            pg_store_.store_msgs(pd, msgs)
-        msg_store_.set_sink(sink)
-
-    def pg_rows(self):
-        return [m["content"] for m in pg_store_.load_msgs(self.pd)]
-
-    def test_paged_runs_keep_the_mirror_complete_through_a_failure_and_a_rewind(self):
-        rows = transcript(30)
-        pg_store_.store_msgs(self.pd, rows)  # a long ticket history already in Postgres
-        msg_store_.hydrate_local_msgs(self.pd, pg_store_.load_msgs(self.pd))
-        fold(self.pd, rows, 20)  # past its first summary: load_msgs returns a window
-        msgs = load_msgs(self.pd)
-        self.assertEqual(window_base(msgs), 19)
-
-        msgs.append({"role": "user", "content": "row 30"})
-        store_msgs(self.pd, msgs)  # the sink gets only the window: Postgres appends row 30
-        self.assertEqual(len(self.pg_rows()), 31)
-
-        self.failing = True  # Postgres unreachable for one store
-        msgs.append({"role": "assistant", "content": "row 31"})
-        store_msgs(self.pd, msgs)
-        self.assertEqual(len(self.pg_rows()), 31)
-        self.failing = False
-        msgs = load_msgs(self.pd)
-        msgs.append({"role": "user", "content": "row 32"})
-        store_msgs(self.pd, msgs)  # this call also sends row 31, which the failed one missed
-        self.assertEqual(self.pg_rows(), [m["content"] for m in _all_rows(self.pd)])
-        self.assertEqual(len(self.pg_rows()), 33)
-
-        with patch.object(pg_store_, "store_msgs", wraps=pg_store_.store_msgs) as sink_store:
-            rewind_msgs(self.pd, 25)  # the mirror loses the cut rows too: cut in place, not re-sent whole
-        self.assertEqual(self.pg_rows(), [f"row {i}" for i in range(25)])
-        self.assertTrue(all(len(c.args[1]) < 25 for c in sink_store.call_args_list))
-
-
-    def test_an_outage_after_a_killed_ticket_never_wedges_the_mirror(self):
-        """Regression (review round 3): hydrate adds a repaired row Postgres lacks, Postgres goes down, a fold moves
-        the window; the mirror used to raise forever after. A failed call now resets, the next sends everything."""
-        rows = transcript(19) + [{"role": "assistant", "content": [{"type": "tool_use", "id": "k", "name": "bash_", "input": {"command": "ls"}}]}]
-        pg_store_.store_msgs(self.pd, rows)  # killed mid-call: Postgres has 20 rows, hydrate gives 21
-        msg_store_.hydrate_local_msgs(self.pd, pg_store_.load_msgs(self.pd))
-        self.failing = True
-        msgs = load_msgs(self.pd)
-        for i in range(4):
-            msgs.append({"role": "user" if i % 2 == 0 else "assistant", "content": f"x{i}"})
-            store_msgs(self.pd, msgs)
-        store_checkpoint(self.pd, "S", 24, 0, {"date": "d"})  # a fold during the outage
-        self.failing = False
-        msgs = load_msgs(self.pd)
-        msgs.append({"role": "user", "content": "after"})
-        store_msgs(self.pd, msgs)
-        self.assertEqual(self.pg_rows(), [m["content"] for m in _all_rows(self.pd)])
-
-
 @unittest.skipUnless(PG_URL, "set MICRO_CC_TEST_POSTGRES_URL to run against Postgres")
 class PostgresPagingTests(PagingTests):
+    """Every paging test with the Postgres copy on: same results, and the copy equals the local file after each."""
+
     def setUp(self):
         env = patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": PG_URL})
         env.start()
@@ -462,6 +343,14 @@ class PostgresPagingTests(PagingTests):
         os.environ.pop("MICRO_CC_MIRROR_POSTGRES_URL", None)
         self.pd = tempfile.mkdtemp()
         self.addCleanup(self.wipe)
+        msg_store_.claim_writer(self.pd)
+        self.addCleanup(self.copy_equals_local)
+
+    def copy_equals_local(self):
+        conn = msg_store_._replicas[self.pd]
+        self.assertEqual(pg_store_.read_rows(conn, self.pd), _all_rows(self.pd))
+        self.assertEqual(pg_store_.load_checkpoint_log(self.pd), msg_store_._local_checkpoints(self.pd)[0])
+        msg_store_.release_writer(self.pd)
 
     def wipe(self):
         with pg_store_._connect() as conn:

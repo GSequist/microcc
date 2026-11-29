@@ -48,6 +48,8 @@ class PayloadTests(unittest.TestCase):
                         {"role": "assistant", "content": "STATUS: DONE — old"},
                         {"role": "user", "content": f"task\n\n{status_marker.STATUS_INSTRUCTIONS}"}, *uses,
                         {"role": "assistant", "content": reply}])
+        status, summary, _body = status_marker.parse(reply)
+        tracker.close_tracked(self.boss, pd, status, summary)  # its run_headless ends by closing its entry
         return pd
 
     def woken(self):
@@ -105,6 +107,19 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(sn.parse(WITH_MAIL)["text"], MAIL)
 
 
+class StatusLineTests(unittest.TestCase):
+    def test_the_last_status_line_counts_and_loose_forms_parse(self):
+        cases = {
+            "Child A reported STATUS: FAILED — no creds.\n\nSTATUS: DONE — migrated": ("DONE", "migrated"),
+            "All done.\nSTATUS: DONE": ("DONE", "no summary given"),
+            "x\nSTATUS: DONE: migrated": ("DONE", "migrated"),
+            "x\n**STATUS: NEEDS_INPUT** — which db?": ("NEEDS_INPUT", "which db?"),
+            "no marker at all": ("UNKNOWN", "no marker at all"),
+        }
+        for text, want in cases.items():
+            self.assertEqual(status_marker.parse(text)[:2], want, text)
+
+
 class RelaunchTests(unittest.TestCase):
     """A relaunched child must not wake the boss with its previous run's STATUS."""
 
@@ -123,6 +138,17 @@ class RelaunchTests(unittest.TestCase):
     def poll(self, cache):
         return {r["target"]: r for r in poll_checkpoints(self.boss, cache)}[self.pd]
 
+    def close(self, summary):
+        tracker.close_tracked(self.boss, self.pd, "DONE", summary)  # the child's run_headless, at its end
+
+    def die(self):
+        """The entry's process is gone without closing it: killed, or an older micro-cc that never closes."""
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        data = tracker.read_tracked(self.boss)
+        data["subagents"][self.pd]["pid"] = proc.pid
+        (_get_storage_dir(self.boss) / "tracked_subagents.json").write_text(json.dumps(data))
+
     def relaunch_then_finish(self, cache):
         tracker.add_tracked(self.boss, self.pd)
         row = self.poll(cache)
@@ -131,6 +157,8 @@ class RelaunchTests(unittest.TestCase):
         self.append({"role": "user", "content": f"again\n\n{status_marker.STATUS_INSTRUCTIONS}"})
         self.assertFalse(self.poll(cache)["wake"])  # relaunch prompt written, no new reply yet
         self.append({"role": "assistant", "content": "new body\nSTATUS: DONE — new run"})
+        self.assertFalse(self.poll(cache)["wake"])  # replied, still finishing (draining): its close wakes the boss
+        self.close("new run")
         row = self.poll(cache)
         self.assertTrue(row["wake"])
         self.assertEqual(row["info"]["summary"], "new run")
@@ -145,26 +173,45 @@ class RelaunchTests(unittest.TestCase):
         cache = {}
         poll_checkpoints(self.boss, cache)  # nothing tracked yet
         tracker.add_tracked(self.boss, self.pd)
-        data = tracker.read_tracked(self.boss)
-        data["subagents"][self.pd]["baseline"] = 0  # the prior run registered before it wrote
-        (_get_storage_dir(self.boss) / "tracked_subagents.json").write_text(json.dumps(data))
+        self.close("old run")
         self.assertTrue(self.poll(cache)["wake"])  # the boss saw the prior run finish; cache holds its stat
         tracker.mark_notified(self.boss, self.pd)
         self.relaunch_then_finish(cache)
 
-    def test_entry_without_baseline_still_wakes(self):
+    def test_older_child_that_never_closes_wakes_from_its_transcript(self):
         tracker.add_tracked(self.boss, self.pd)
         data = tracker.read_tracked(self.boss)
         del data["subagents"][self.pd]["baseline"]  # tracker written before baselines existed
         (_get_storage_dir(self.boss) / "tracked_subagents.json").write_text(json.dumps(data))
-        self.assertTrue(self.poll({})["wake"])  # legacy behavior: last reply counts
+        self.assertFalse(self.poll({})["wake"])  # alive: running
+        self.die()
+        row = self.poll({})
+        self.assertTrue(row["wake"])  # legacy behavior: its last reply says how it ended
+        self.assertEqual((row["status"], row["info"]["summary"]), ("DONE", "old run"))
+
+    def test_killed_child_with_no_reply_is_failed(self):
+        tracker.add_tracked(self.boss, self.pd)
         self.append({"role": "user", "content": "again"})
-        self.assertFalse(self.poll({})["wake"])  # but a newer user turn means running
+        self.die()
+        row = self.poll({})
+        self.assertEqual((row["status"], row["wake"]), ("FAILED", True))
+        self.assertIn("no longer running", row["info"]["summary"])
+
+    def test_closed_entry_survives_a_late_guess_and_a_missing_status_line(self):
+        tracker.add_tracked(self.boss, self.pd)
+        self.append({"role": "user", "content": "again"}, {"role": "assistant", "content": "did it, forgot the line"})
+        tracker.close_tracked(self.boss, self.pd, "UNKNOWN", "did it, forgot the line")
+        tracker.update_status(self.boss, self.pd, "FAILED")  # a boss's stale view never overrides the child's
+        row = self.poll({})
+        self.assertEqual((row["status"], row["wake"]), ("UNKNOWN", True))
+        [n] = notes(checkpoint_turn([row]))
+        self.assertEqual(n["result"], "did it, forgot the line")  # the work reaches the boss
 
     def test_long_single_line_reply_after_baseline(self):
         tracker.add_tracked(self.boss, self.pd)
         self.append({"role": "user", "content": "again"},
                     {"role": "assistant", "content": "z" * 30000 + "\nSTATUS: DONE — long one"})
+        self.die()  # read from the transcript only for a child that never closed
         row = self.poll({})
         self.assertTrue(row["wake"])
         self.assertEqual(row["info"]["summary"], "long one")

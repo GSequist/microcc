@@ -267,9 +267,6 @@ class HeadlessResumeTests(LoopCase):
     async def test_killed_run_resumes_with_tool_aware_text_and_no_duplicate_rows(self):
         pd = self.tmp.name
         store_msgs(pd, [{"role": "user", "content": "task 7"}, call("t1", "bash_", command="deploy.sh --apply")])
-        sunk = []
-        msg_store_.set_sink(lambda _p, m: sunk.append(len(m)))
-        self.addCleanup(msg_store_.set_sink, None)
         model = Scripted(final("handled"))
         with patch("micro_cc.claude_loop_.model_call", model):
             await headless.run_headless(pd, "continue task 7")
@@ -279,7 +276,6 @@ class HeadlessResumeTests(LoopCase):
         lines = (_get_storage_dir(pd) / "messages.jsonl").read_text().splitlines()
         roles = [json.loads(line)["role"] for line in lines]
         self.assertEqual(roles, ["user", "assistant", "user", "user", "assistant"])
-        self.assertEqual(sunk[-1], 5)
 
 
 class HeadlessWaitTests(LoopCase):
@@ -306,10 +302,13 @@ class HeadlessWaitTests(LoopCase):
         (_get_storage_dir(self.boss) / "tracked_subagents.json").write_text(json.dumps(data))
         return child, sleeper
 
-    @staticmethod
-    def finish(child, summary):
+    def finish(self, child, summary):
+        """What a child's run_headless does at its end: the reply, then its own entry closed."""
         store_msgs(child, [{"role": "user", "content": "go"},
                            {"role": "assistant", "content": f"ok\nSTATUS: DONE — {summary}"}])
+        pid = self.tracker.read_tracked(self.boss)["subagents"][child]["pid"]
+        with patch.object(self.tracker.os, "getpid", lambda: pid):
+            self.tracker.close_tracked(self.boss, child, "DONE", summary)
 
     def seen(self, model) -> str:
         return json.dumps(model.inputs)
@@ -368,7 +367,8 @@ class HeadlessWaitTests(LoopCase):
         self.assertEqual(len(model.inputs), 2)  # no wake turn after the final reply
         self.assertIn("monitor watch unavailable", self.seen(model))
         self.assertEqual(result["summary"], "waiting on build")
-        self.assertEqual(self.tracker.read_tracked(self.boss)["subagents"][sub]["status"], "RUNNING")
+        entry = self.tracker.read_tracked(self.boss)["subagents"][sub]
+        self.assertEqual((entry["status"], entry["summary"], entry["closed"]), ("DONE", "waiting on build", True))
 
     async def test_waits_for_child_checkpoint_and_mail_then_continues(self):
         async def child_finishes():

@@ -1,18 +1,13 @@
-import datetime
 import json
 import os
 
 from micro_cc.postgres_store import schema_
 from micro_cc.utils.helpers import project_hash
-from micro_cc.utils.msg_normalize_ import (
-    UNREADABLE_ROW, WINDOW_KEY, flatten_content_for_search, is_valid_message, normalize_message,
-    reconstruct_message, repair_dangling_tool_use, snippet, window_base,
-)
+from micro_cc.utils.msg_normalize_ import storable
 
-# One row per message (BIGSERIAL id, so insertion order is read order); a row's absolute index is its position
-# in that order (OFFSET n), the same numbering as the local messages.jsonl (row N = line N).
-# Several processes can write one project_hash here, so writes take an advisory lock (_locked).
-# store_msgs inserts the rows past COUNT(*), so Postgres, not memory, holds the write cursor.
+# The Postgres copy of a project's messages.jsonl: row N of the file is the row with row_index N. msg_store_ keeps
+# the local file and sends this copy each change; it only ever appends past its own end (compare-and-append, the
+# UNIQUE (project_hash, row_index) key refuses a writer whose view is stale), cuts, or replaces in one transaction.
 
 def _connect():
     try:
@@ -22,23 +17,27 @@ def _connect():
             "Postgres backend selected but psycopg isn't installed — "
             "run `pip install micro-cc[postgres]`"
         ) from e
-    # Embedding apps set the mirror URL for their sink without flipping the Postgres switch.
+    # Embedding apps set the mirror URL so memory and settings stay local; either URL turns the copy on.
     url = os.environ.get("MICRO_CC_MIRROR_POSTGRES_URL") or os.environ["MICRO_CC_POSTGRES_URL"]
     conn = psycopg.connect(url, autocommit=True)
     schema_.ensure_all(conn)
     return conn
 
 
-def _locked(conn, phash: str, fn):
-    """Run fn() under a session advisory lock on phash (the cross-process analogue of msg_store_'s RLock)."""
+class ReplicaConflict(RuntimeError):
+    """The Postgres copy is not where this writer left it: another writer changed it."""
+
+
+def take_lease(project_dir: str):
+    """A connection holding the project's writer lock, for as long as it stays open (Postgres drops the lock when the
+    connection or the process dies); None when another connection holds it."""
+    conn = _connect()
     with conn.cursor() as cur:
-        cur.execute("SELECT pg_advisory_lock(hashtext(%s)::bigint)", (phash,))
-    # Autocommit: advisory locks are session-scoped, so unlock explicitly.
-    try:
-        return fn()
-    finally:
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(hashtext(%s)::bigint)", (phash,))
+        cur.execute("SELECT pg_try_advisory_lock(hashtext(%s)::bigint)", (f"micro_cc_writer:{project_hash(project_dir)}",))
+        if cur.fetchone()[0]:
+            return conn
+    conn.close()
+    return None
 
 
 def _touch_session(cur, phash: str, project_dir: str) -> None:
@@ -54,205 +53,86 @@ def _touch_session(cur, phash: str, project_dir: str) -> None:
     )
 
 
-def _insert_rows(cur, phash: str, msgs: list) -> None:
-    if not msgs:
-        return
-    cur.executemany(
-        "INSERT INTO micro_cc_messages (project_hash, message) VALUES (%s, %s)",
-        [(phash, json.dumps(normalize_message(m))) for m in msgs],
-    )
-
-
-def _delete_from(cur, phash: str, position: int) -> None:
-    """Delete the rows at absolute index >= position."""
-    cur.execute(
-        """
-        DELETE FROM micro_cc_messages WHERE project_hash = %s AND id >= (
-            SELECT id FROM micro_cc_messages WHERE project_hash = %s ORDER BY id OFFSET %s LIMIT 1
-        )
-        """,
-        (phash, phash, position),
-    )
-
-
-def store_msgs(project_dir: str, msgs: list) -> None:
-    """Insert the rows of msgs past COUNT(*): msgs is the whole transcript or a window from row window_base(msgs).
-    A whole list shorter than what is stored replaces it (as before paging); a misaligned window raises. No repair."""
-    phash = project_hash(project_dir)
-    base = window_base(msgs)
-    with _connect() as conn:
-        def _do():
-            with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM micro_cc_messages WHERE project_hash = %s", (phash,))
-                known = cur.fetchone()[0]
-                if base > known or base + len(msgs) < known:
-                    if msgs and WINDOW_KEY in msgs[0]:
-                        # A window from before a rewind (or another worker) would put rows at the wrong positions.
-                        raise RuntimeError(f"history of {project_dir} changed under this window (rows {base}.."
-                                           f"{base + len(msgs)}, {known} stored); reload it before storing")
-                    # A whole list shorter than what is stored replaces it, as before paging (an app's own copy).
-                    cur.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s", (phash,))
-                    known = 0
-                tail = msgs[known - base:]
-                # parent row before child rows (FK, autocommit)
-                _touch_session(cur, phash, project_dir)
-                _insert_rows(cur, phash, tail)
-
-        _locked(conn, phash, _do)
-
-
-def load_msgs(project_dir: str) -> list:
-    """The whole stored transcript, repaired and reconstructed (an embedding app's hydrate reads it). An invalid row
-    comes back as a placeholder, not deleted, so row numbers keep matching checkpoints and the local copy."""
-    rows = [m if is_valid_message(m) else dict(UNREADABLE_ROW) for m in read_raw(project_dir, 0)]
-    return [reconstruct_message(m) for m in repair_dangling_tool_use(rows, project_dir=project_dir)]
-
-
-def row_count(project_dir: str) -> int:
-    with _connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM micro_cc_messages WHERE project_hash = %s", (project_hash(project_dir),))
-        return cur.fetchone()[0]
-
-
-def read_raw(project_dir: str, start: int) -> list:
-    """Stored rows from row `start` on, as JSON, unrepaired. Locked so it can't observe half of a replace."""
-    phash = project_hash(project_dir)
-    with _connect() as conn:
-        def _do():
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT message FROM micro_cc_messages WHERE project_hash = %s ORDER BY id OFFSET %s",
-                    (phash, max(0, start)),
-                )
-                return [row[0] for row in cur.fetchall()]
-
-        return _locked(conn, phash, _do)
-
-
-def truncate_rows(project_dir: str, cut_idx: int) -> None:
-    phash = project_hash(project_dir)
-    with _connect() as conn:
-        def _do():
-            with conn.cursor() as cur:
-                _delete_from(cur, phash, cut_idx)
-
-        _locked(conn, phash, _do)
-
-
-def erase_msgs(project_dir: str) -> None:
-    phash = project_hash(project_dir)
-    with _connect() as conn:
-        def _do():
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s", (phash,))
-
-        _locked(conn, phash, _do)
-
-
-def search_msgs(project_dir: str, query: str, limit: int = 10) -> list:
-    """ILIKE substring match over the JSONB message text, newest first; mirrors msg_store_ semantics."""
-    if not query:
-        return []
-    phash = project_hash(project_dir)
-    pattern = f"%{query}%"
-    with _connect() as conn, conn.cursor() as cur:
+def replica_state(conn, project_dir: str) -> tuple[int, dict | None]:
+    """(rows in the copy, its last row): how far it reaches, and what it ends with."""
+    with conn.cursor() as cur:
         cur.execute(
-            """
-            SELECT id, message FROM micro_cc_messages
-            WHERE project_hash = %s AND message::text ILIKE %s
-            ORDER BY id DESC LIMIT %s
-            """,
-            (phash, pattern, limit),
-        )
-        rows = cur.fetchall()
-
-    matches = []
-    for row_id, message in rows:
-        text = flatten_content_for_search(message.get("content"))
-        matches.append({"index": row_id, "role": message.get("role", ""), "snippet": snippet(text, query)})
-    return matches
-
-
-def load_summary(project_dir: str) -> str:
-    phash = project_hash(project_dir)
-    with _connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT summary FROM micro_cc_sessions WHERE project_hash = %s",
-            (phash,),
+            "SELECT row_index, message FROM micro_cc_messages WHERE project_hash = %s ORDER BY row_index DESC LIMIT 1",
+            (project_hash(project_dir),),
         )
         row = cur.fetchone()
-    if not row or not row[0]:
-        return ""
-    return row[0].get("content", "")
+    return (row[0] + 1, row[1]) if row else (0, None)
 
 
-def store_summary(project_dir: str, summary: str) -> None:
-    phash = project_hash(project_dir)
-    normalized = os.path.abspath(os.path.expanduser(project_dir))
-    payload = {"content": summary, "ts": datetime.datetime.now().isoformat()}
-    with _connect() as conn, conn.cursor() as cur:
+def read_rows(conn, project_dir: str, start: int = 0) -> list:
+    """The copy's rows from row `start` on, as stored (unrepaired)."""
+    with conn.cursor() as cur:
         cur.execute(
-            """
-            INSERT INTO micro_cc_sessions (project_hash, project_dir, summary, updated_at)
-            VALUES (%s, %s, %s, now())
-            ON CONFLICT (project_hash) DO UPDATE
-                SET summary = EXCLUDED.summary, updated_at = now()
-            """,
-            (phash, normalized, json.dumps(payload)),
+            "SELECT message FROM micro_cc_messages WHERE project_hash = %s AND row_index >= %s ORDER BY row_index",
+            (project_hash(project_dir), start),
         )
+        return [row[0] for row in cur.fetchall()]
+
+
+def append_rows(conn, project_dir: str, start: int, rows: list) -> None:
+    """Insert rows as rows start, start+1, ... in one transaction; ReplicaConflict unless the copy ends at `start`."""
+    import psycopg
+    phash = project_hash(project_dir)
+    try:
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(row_index) + 1, 0) FROM micro_cc_messages WHERE project_hash = %s", (phash,))
+            have = cur.fetchone()[0]
+            if have != start:
+                raise ReplicaConflict(f"Postgres copy of {project_dir} has {have} rows, this writer expected {start}")
+            _touch_session(cur, phash, project_dir)  # parent row before its messages (FK)
+            cur.executemany(
+                "INSERT INTO micro_cc_messages (project_hash, row_index, message) VALUES (%s, %s, %s)",
+                [(phash, start + i, json.dumps(storable(m))) for i, m in enumerate(rows)],
+            )
+    except psycopg.errors.UniqueViolation as e:  # another writer inserted the same row numbers between check and insert
+        raise ReplicaConflict(f"Postgres copy of {project_dir} changed under this writer") from e
+
+
+def replace_rows(conn, project_dir: str, rows: list) -> None:
+    """Make the copy exactly rows, in one transaction: a failure leaves it as it was."""
+    phash = project_hash(project_dir)
+    with conn.transaction(), conn.cursor() as cur:
+        _touch_session(cur, phash, project_dir)
+        cur.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s", (phash,))
+        cur.executemany(
+            "INSERT INTO micro_cc_messages (project_hash, row_index, message) VALUES (%s, %s, %s)",
+            [(phash, i, json.dumps(storable(m))) for i, m in enumerate(rows)],
+        )
+
+
+def cut_rows(conn, project_dir: str, cut_idx: int) -> None:
+    """Keep rows [0, cut_idx)."""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s AND row_index >= %s",
+                    (project_hash(project_dir), cut_idx))
 
 
 def load_checkpoint(project_dir: str) -> dict | None:
-    """Checkpoint from micro_cc_sessions.summary; None if absent or old-format (no as_of_index)."""
-    phash = project_hash(project_dir)
+    """The copy's current checkpoint (micro_cc_sessions.summary); None if absent or old-format (no as_of_index)."""
     with _connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT summary FROM micro_cc_sessions WHERE project_hash = %s",
-            (phash,),
-        )
+        cur.execute("SELECT summary FROM micro_cc_sessions WHERE project_hash = %s", (project_hash(project_dir),))
         row = cur.fetchone()
-    if not row or not row[0] or "as_of_index" not in row[0]:
-        return None
-    checkpoint = {
-        "content": row[0].get("content", ""),
-        "as_of_index": row[0]["as_of_index"],
-        "folded_tokens": row[0].get("folded_tokens", 0),
-    }
-    if "system_state" in row[0]:
-        checkpoint["system_state"] = row[0]["system_state"]
-    return checkpoint
+    return row[0] if row and row[0] and "as_of_index" in row[0] else None
 
 
-def store_checkpoint(project_dir: str, summary: str, as_of_index: int, folded_tokens: int = 0,
-                     system_state: dict | None = None) -> None:
-    """Persist the checkpoint in the same row store_summary writes, and append it to micro_cc_checkpoints."""
+def store_checkpoint(project_dir: str, record: dict) -> None:
+    """Append a fold to the log and make it current, in one transaction (the local summary.json record)."""
     phash = project_hash(project_dir)
-    normalized = os.path.abspath(os.path.expanduser(project_dir))
-    payload = json.dumps({
-        "content": summary,
-        "as_of_index": as_of_index,
-        "folded_tokens": folded_tokens,
-        "system_state": system_state,
-        "ts": datetime.datetime.now().isoformat(),
-    })
-    with _connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO micro_cc_sessions (project_hash, project_dir, summary, updated_at)
-            VALUES (%s, %s, %s, now())
-            ON CONFLICT (project_hash) DO UPDATE
-                SET summary = EXCLUDED.summary, updated_at = now()
-            """,
-            (phash, normalized, payload),
-        )
-        cur.execute(
-            "INSERT INTO micro_cc_checkpoints (project_hash, as_of_index, checkpoint) VALUES (%s, %s, %s)",
-            (phash, as_of_index, payload),
-        )
+    with _connect() as conn, conn.transaction(), conn.cursor() as cur:
+        _touch_session(cur, phash, project_dir)
+        cur.execute("INSERT INTO micro_cc_checkpoints (project_hash, as_of_index, checkpoint) VALUES (%s, %s, %s)",
+                    (phash, record["as_of_index"], json.dumps(record)))
+        cur.execute("UPDATE micro_cc_sessions SET summary = %s, updated_at = now() WHERE project_hash = %s",
+                    (json.dumps(record), phash))
 
 
 def load_checkpoint_log(project_dir: str) -> list:
-    """Every stored fold of the project, oldest first (hydrate copies them into a local checkpoints.jsonl)."""
+    """Every fold of the project, oldest first."""
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT checkpoint FROM micro_cc_checkpoints WHERE project_hash = %s ORDER BY id", (project_hash(project_dir),)
@@ -260,32 +140,17 @@ def load_checkpoint_log(project_dir: str) -> list:
         return [row[0] for row in cur.fetchall()]
 
 
-def rewind_checkpoint(project_dir: str, cut_idx: int) -> None:
-    """The newest fold at or before cut_idx becomes the checkpoint again, else none."""
+def set_checkpoints(project_dir: str, log: list, current: dict | None) -> None:
+    """Make the copy's fold log exactly `log` and its checkpoint `current` (None: no checkpoint), in one transaction:
+    what rewind, erase and a claim that finds the local log ahead all end in."""
     phash = project_hash(project_dir)
-    current = load_checkpoint(project_dir)
-    with _connect() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM micro_cc_checkpoints WHERE project_hash = %s AND as_of_index > %s", (phash, cut_idx))
-        cur.execute(
-            "SELECT checkpoint FROM micro_cc_checkpoints WHERE project_hash = %s ORDER BY id DESC LIMIT 1", (phash,)
-        )
-        row = cur.fetchone()
-        if row is None and current and current["as_of_index"] <= cut_idx:
-            return  # a checkpoint from before the fold log existed, still valid
-        cur.execute(
-            "UPDATE micro_cc_sessions SET summary = %s WHERE project_hash = %s",
-            (json.dumps(row[0]) if row else None, phash),
-        )
-
-
-def erase_summary(project_dir: str) -> None:
-    phash = project_hash(project_dir)
-    with _connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            "UPDATE micro_cc_sessions SET summary = NULL WHERE project_hash = %s",
-            (phash,),
-        )
+    with _connect() as conn, conn.transaction(), conn.cursor() as cur:
+        _touch_session(cur, phash, project_dir)
         cur.execute("DELETE FROM micro_cc_checkpoints WHERE project_hash = %s", (phash,))
+        cur.executemany("INSERT INTO micro_cc_checkpoints (project_hash, as_of_index, checkpoint) VALUES (%s, %s, %s)",
+                        [(phash, c["as_of_index"], json.dumps(c)) for c in log])
+        cur.execute("UPDATE micro_cc_sessions SET summary = %s, updated_at = now() WHERE project_hash = %s",
+                    (json.dumps(current) if current else None, phash))
 
 
 def load_token_stats(project_dir: str) -> dict | None:

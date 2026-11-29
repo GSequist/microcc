@@ -10,7 +10,9 @@ STATUS_INSTRUCTIONS = (
     "or STATUS: NEEDS_INPUT — <one-line question for the user>\n"
     "or STATUS: FAILED — <one-line reason you could not finish>"
 )
-_STATUS_RE = re.compile(r"STATUS:\s*(DONE|NEEDS_INPUT|FAILED|PAUSED)\s*[—-]\s*(.+)", re.IGNORECASE)
+# Lenient: **STATUS: DONE** — x, STATUS: DONE: x, STATUS: DONE (no summary).
+_STATUS_RE = re.compile(r"STATUS[*_`]*\s*:\s*[*_`]*\s*(DONE|NEEDS_INPUT|FAILED|PAUSED)\b[*_`]*[ \t]*(?:[—–:-][ \t]*)?(.*)$",
+                        re.IGNORECASE | re.MULTILINE)
 SYMBOL = {"DONE": "+", "FAILED": "x", "NEEDS_INPUT": "?", "UNKNOWN": "?", "PAUSED": "=", "RUNNING": ">"}  # RUNNING tracked for completeness
 def color(status: str) -> str:
     """Map status to color from active theme."""
@@ -26,12 +28,13 @@ def color(status: str) -> str:
 
 
 def parse(final_content: str):
-    """Return (status, summary, body); UNKNOWN if no status marker."""
-    match = _STATUS_RE.search(final_content)
-    if not match:
+    """Return (status, summary, body) from the last STATUS line (a reply may quote others before it); UNKNOWN if none."""
+    matches = list(_STATUS_RE.finditer(final_content))
+    if not matches:
         last_line = final_content.strip().splitlines()[-1][:100]
         return "UNKNOWN", last_line, final_content.strip()
+    match = matches[-1]
     status = match.group(1).upper()
-    summary = match.group(2).strip()
-    body = final_content[: match.start()].strip()
+    summary = match.group(2).strip().strip("*_`").strip() or "no summary given"
+    body = final_content[: match.start()].rstrip().rstrip("*_`>#").strip()
     return status, summary, body

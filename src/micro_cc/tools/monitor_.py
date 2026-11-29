@@ -18,8 +18,8 @@ from micro_cc.utils.msg_normalize_ import resolve_call
 
 _POLL_TAIL_BYTES = 8192
 
-# Mirrors subagent_tracker_'s DONE/FAILED set; duplicated to avoid an import.
-_DONE_STATUSES = {"DONE", "FAILED"}
+# Mirrors subagent_tracker_'s terminal set; duplicated to avoid an import.
+_DONE_STATUSES = {"DONE", "FAILED", "UNKNOWN"}
 
 
 def _final_reply(msgs: list) -> str | None:
@@ -132,7 +132,9 @@ def get_subagent_status(project_dir: str, caller_project_dir: str | None = None)
 
     entry = read_tracked(caller_project_dir)["subagents"].get(resolved, {}) if caller_project_dir else {}
     reply = _final_reply(load_msgs(resolved)) if _past_baseline(resolved, entry.get("baseline", -1)) else None
-    if reply is None:
+    if entry.get("closed"):  # its own record of how the run ended
+        status, summary = entry["status"], entry.get("summary", "")
+    elif reply is None:
         status, summary = "RUNNING", "no completed turn yet"
     else:
         status, summary, _body = status_marker.parse(reply)
@@ -236,37 +238,44 @@ def format_status_line(info: dict) -> str:
     return line
 
 
-CHECKPOINT_STATUSES = {"DONE", "FAILED", "PAUSED", "NEEDS_INPUT"}
+# A run that ended; UNKNOWN: it ended with no STATUS line (its reply still goes to the boss).
+CHECKPOINT_STATUSES = {"DONE", "FAILED", "PAUSED", "NEEDS_INPUT", "UNKNOWN"}
 
 COLD_START_PREFIX = subagent_notice_.COLD_START_PREFIX
 
 
 def poll_checkpoints(caller_project_dir: str, cache: dict) -> list[dict]:
-    """One poll over tracked subagents: [{target, entry, info, status, wake}]; a dead RUNNING pid becomes FAILED."""
+    """One poll over tracked subagents: [{target, entry, info, status, wake}]. A subagent closes its own entry when
+    its run ends (close_tracked); one whose pid died without closing was killed, or is an older micro-cc whose
+    transcript says how it ended."""
     from micro_cc.utils.subagent_tracker_ import update_status, _pid_alive
 
     rows = []
     for target, entry in read_tracked(caller_project_dir)["subagents"].items():
-        info, cache[target] = poll_status(target, cache.get(target), entry.get("baseline", 0))
-        if info is None:
-            # Unchanged since last poll: a killed subagent never writes a terminal STATUS, so check its pid.
+        info, cache[target] = poll_status(target, cache.get(target), entry.get("baseline", 0))  # live line, tokens
+        name = os.path.basename(target.rstrip("/")) or target
+        pid = entry.get("pid")
+        if not entry.get("closed") and entry["status"] not in CHECKPOINT_STATUSES and (pid is None or not _pid_alive(pid)):
+            entry = read_tracked(caller_project_dir)["subagents"].get(target, entry)  # it may have closed, then exited
+            if not entry.get("closed"):
+                guess = poll_status(target, None, entry.get("baseline", 0))[0]
+                if guess and guess["status"] in CHECKPOINT_STATUSES:
+                    status, summary = guess["status"], guess["summary"]
+                else:
+                    status, summary = "FAILED", "process is no longer running (stopped or killed before finishing)"
+                entry = update_status(caller_project_dir, target, status)
+                if not entry.get("closed"):
+                    entry = {**entry, "summary": summary}
+        if entry.get("closed") or entry["status"] in CHECKPOINT_STATUSES:
             status = entry["status"]
-            pid = entry.get("pid")
-            if status not in CHECKPOINT_STATUSES and pid is not None and not _pid_alive(pid):
-                name = os.path.basename(target.rstrip("/")) or target
-                info = {
-                    "resolved": target, "name": name, "status": "FAILED",
-                    "summary": "process is no longer running (stopped or killed before finishing)",
-                    "pending": peek_pending_count(target),
-                }
-                status = "FAILED"
-                update_status(caller_project_dir, target, status)
+            info = {"resolved": target, "name": name, "status": status,
+                    "summary": entry.get("summary") or (info or {}).get("summary", ""),
+                    "pending": peek_pending_count(target), "tokens": peek_token_stats(target)}
         else:
-            status = info["status"]
-            if status != entry["status"]:
-                update_status(caller_project_dir, target, status)
-                entry.update(status=status, updated_at=time.time())  # mirror the write for checkpoint_turn
-        wake = info is not None and status in CHECKPOINT_STATUSES and not entry["notified"]
+            status = "RUNNING"  # until the subagent closes its entry, whatever its transcript says so far
+            if info is not None:
+                info["status"], info["summary"] = status, "running"
+        wake = status in CHECKPOINT_STATUSES and not entry["notified"]
         rows.append({"target": target, "entry": entry, "info": info, "status": status, "wake": wake})
     return rows
 
@@ -293,11 +302,12 @@ def checkpoint_turn(rows: list[dict], *, cold_start: bool = False) -> str:
         # Nothing written since this run registered: no result or usage from a prior run.
         msgs = load_msgs(target) if _past_baseline(target, r["entry"].get("baseline", -1)) else []
         reply = _final_reply(msgs) or ""
-        # A killed child's last reply can still be stale; only attach one that matches this status.
+        # The reply its own close came from; a killed child's last reply is attached only if it matches the status.
         status, _summary, body = status_marker.parse(reply) if reply.strip() else ("", "", "")
+        fresh = r["entry"].get("closed") or status == info["status"]
         blocks.append(subagent_notice_.block(
             name=info["name"], project_dir=target, status=info["status"], summary=info["summary"],
-            result=subagent_notice_.cap_result(body, transcript) if status == info["status"] else "",
+            result=subagent_notice_.cap_result(body, transcript) if body and fresh else "",
             usage=_run_usage(msgs, r["entry"], info.get("tokens")), unread_mail=info.get("pending"),
             transcript=transcript,
         ))

@@ -267,12 +267,21 @@ async def run_headless(
     subagent checkpoints, watch events and mail. Every step is logged to headless_events.jsonl."""
     run_id = f"{int(time.time())}-{os.getpid()}"
     started = time.monotonic()
+    result = {"status": "FAILED", "summary": "micro-cc crashed (traceback in headless_events.jsonl)", "body": ""}
     try:
         result = await _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered,
                                      wait_timeout, no_subagents, run_id, stream)
     finally:
-        # An app calling run_headless ticket after ticket in one process must not keep one lock fd per project.
+        # An app calling run_headless ticket after ticket in one process must not keep one lock per project; the
+        # Postgres copy (when on) is sent the last rows first, before a container is wiped.
         release_writer(project_dir)
+        caller = os.environ.get("MICROCC_CALLER_PROJECT_DIR")
+        if caller and caller != project_dir:  # a subagent: its boss is woken by this, not by reading its transcript
+            from micro_cc.utils.subagent_tracker_ import close_tracked
+            try:
+                close_tracked(caller, project_dir, result["status"], result["summary"])
+            except OSError as e:
+                print(f"[headless] could not record the outcome for {caller}: {e}", file=sys.stderr, flush=True)
     _log_event(project_dir, run_id, {"type": "run_end", **result, "seconds": round(time.monotonic() - started, 1)}, stream)
     return result
 
@@ -289,7 +298,8 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     os.makedirs(project_dir, exist_ok=True)
     holder = claim_writer(project_dir)
     if holder is not None:  # a TUI or another headless run owns this history
-        return {"status": "FAILED", "summary": f"{project_dir} is busy: micro-cc pid {holder} is writing its history", "body": ""}
+        who = f"micro-cc pid {holder}" if holder > 0 else "another micro-cc (another machine, or pid unknown)"
+        return {"status": "FAILED", "summary": f"{project_dir} is busy: {who} is writing its history", "body": ""}
     events = _get_storage_dir(project_dir) / "headless_events.jsonl"
     if events.exists() and events.stat().st_size > EVENTS_MAX_BYTES:
         events.replace(events.with_name("headless_events.jsonl.1"))
@@ -453,6 +463,8 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
         return {"status": "PAUSED", "summary": summary, "body": json.dumps(paused_question)}
 
     if error_msg:
+        msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {error_msg}"})
+        store_msgs(project_dir, msgs)
         return {"status": "FAILED", "summary": error_msg, "body": ""}
 
     if isinstance(final_content, str) and final_content.strip():

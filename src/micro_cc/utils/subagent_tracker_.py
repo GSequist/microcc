@@ -57,8 +57,8 @@ def _write(caller_project_dir: str, data: dict) -> None:
     tmp.replace(path)
 
 
-# Statuses where the process has fully exited and nothing more will happen.
-_TERMINAL_STATUSES = {"DONE", "FAILED"}
+# Statuses where the process has fully exited and nothing more will happen (UNKNOWN: ended with no STATUS line).
+_TERMINAL_STATUSES = {"DONE", "FAILED", "UNKNOWN"}
 
 
 class NameInUse(Exception):
@@ -132,15 +132,31 @@ def read_tracked(caller_project_dir: str) -> dict:
     return _read(caller_project_dir)
 
 
-def update_status(caller_project_dir: str, subagent_project_dir: str, status: str) -> None:
-    """Update subagent status and timestamp without touching notified flag."""
+def update_status(caller_project_dir: str, subagent_project_dir: str, status: str) -> dict:
+    """The caller's view of a subagent's status (a kill it saw, an older child's transcript); never overrides an entry
+    the subagent closed itself. Returns the entry as stored."""
     def _do():
         data = _read(caller_project_dir)
         entry = data["subagents"].setdefault(
             subagent_project_dir, {"status": status, "notified": False},
         )
+        if entry.get("closed"):
+            return entry
         entry["status"] = status
         entry["updated_at"] = time.time()
+        _write(caller_project_dir, data)
+        return entry
+    return _with_lock(caller_project_dir, _do)
+
+
+def close_tracked(caller_project_dir: str, subagent_project_dir: str, status: str, summary: str) -> None:
+    """A subagent's run ended: it records its own outcome in the entry it registered (only if still its pid's)."""
+    def _do():
+        data = _read(caller_project_dir)
+        entry = data["subagents"].get(subagent_project_dir)
+        if entry is None or entry.get("pid") != os.getpid():
+            return  # refused at registration, or a newer run owns the entry now
+        entry.update(status=status, summary=summary, closed=True, updated_at=time.time())
         _write(caller_project_dir, data)
     _with_lock(caller_project_dir, _do)
 

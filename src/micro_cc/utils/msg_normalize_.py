@@ -1,4 +1,5 @@
 import datetime
+import re
 import json
 import os
 import time
@@ -103,7 +104,22 @@ def normalize_message(msg: dict) -> dict:
     for key in _SYSTEM_KEYS:
         if key in msg and not (key == HEAD_KEY and msg.get(INJECTED_HEAD_KEY)):
             normalized[key] = msg[key]
-    return normalized
+    return storable(normalized)
+
+
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable(value):
+    """value with every NUL and unpaired surrogate replaced by U+FFFD: JSON carries both, Postgres jsonb refuses them
+    (binary tool output, undecodable bytes), and the local file and the Postgres copy must hold the same rows."""
+    if isinstance(value, str):
+        return _UNSTORABLE.sub("\ufffd", value) if _UNSTORABLE.search(value) else value
+    if isinstance(value, dict):
+        return {k: storable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [storable(v) for v in value]
+    return value
 
 
 _VALID_ROLES = {"user", "assistant"}

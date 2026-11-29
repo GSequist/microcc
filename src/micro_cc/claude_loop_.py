@@ -615,10 +615,16 @@ whole conversation history, including compacted turns.
                             c["result"], c["run"], c["done"], denied = DENIED_MSG, False, True, True
 
 
+                def _note(rec):
+                    try:
+                        with open(sidecar, "a") as f:
+                            f.write(json.dumps(rec) + "\n")
+                    except OSError:
+                        pass  # disk full: the sidecar is a crash record, the tool still runs and its result is stored
+
                 async def _run_and_record(c):
                     c["started"] = True
-                    with open(sidecar, "a") as f:
-                        f.write(json.dumps({"id": c["id"], "started": True}) + "\n")
+                    _note({"id": c["id"], "started": True})
                     try:
                         if c["mcp"]:
                             route = mcp_routing[c["name"]]
@@ -631,8 +637,7 @@ whole conversation history, including compacted turns.
                     except Exception as e:
                         c["result"] = f"Tool error ({c['name']}): {type(e).__name__}: {e}"
                     c["done"] = True
-                    with open(sidecar, "a") as f:  # text only, capped
-                        f.write(json.dumps({"id": c["id"], "result": _result_text(c["result"], c["name"])}) + "\n")
+                    _note({"id": c["id"], "result": _result_text(c["result"], c["name"])})  # text only, capped
 
                 # Reads in a row run in parallel; a mutating tool runs alone.
                 for batch in _partition_tool_batches([c for c in calls if not c["error"] and c["run"]]):

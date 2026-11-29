@@ -177,6 +177,37 @@ class TornTailTests(unittest.TestCase):
                     self.assertEqual(sorted(answered), sorted(uses), f"byte {k}")
 
 
+    def test_disk_full_mid_append_leaves_no_half_row_under_the_next(self):
+        store_msgs(self.pd, [{"role": "user", "content": "one"}])
+        real_open = open
+
+        class Full:  # writes half the bytes, then ENOSPC
+            def __init__(self, path, mode):
+                self.f = real_open(path, mode)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                self.f.close()
+            def write(self, data):
+                self.f.write(data[: len(data) // 2])
+                self.f.flush()
+                raise OSError(28, "No space left on device")
+
+        msgs = load_msgs(self.pd) + [{"role": "assistant", "content": "two"}, {"role": "user", "content": "three"}]
+        with patch("micro_cc.utils.msg_store_.open", Full, create=True), self.assertRaises(OSError):
+            store_msgs(self.pd, msgs)
+        store_msgs(self.pd, msgs)  # space again: the retry lands on a clean line
+        self.assertEqual([m["content"] for m in load_msgs(self.pd)], ["one", "two", "three"])
+
+    def test_rows_longer_than_a_read_chunk_load_whole(self):
+        big = "x" * (3 * (1 << 20) + 17)  # spans four 1 MB chunks
+        rows = [{"role": "user", "content": "a"}, {"role": "assistant", "content": big},
+                {"role": "user", "content": "b"}, {"role": "assistant", "content": big + "y"}]
+        store_msgs(self.pd, rows)
+        msg_store_._persisted.clear()
+        self.assertEqual([m["content"] for m in load_msgs(self.pd)], [r["content"] for r in rows])
+
+
 class WriterLeaseTests(unittest.TestCase):
     def test_second_process_cannot_write_until_the_first_dies(self):
         # Both processes must look in the same HOME: another test module may have changed it since this one's import.

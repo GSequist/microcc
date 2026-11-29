@@ -63,6 +63,26 @@ def _ensure_messages_table(conn) -> None:
                 END IF;
             END $$;
         """)
+        # row_index: the row's number in messages.jsonl. Rows written before it existed are numbered once, in id
+        # order (the old read order); the partial index makes "any left?" instant once none are.
+        cur.execute("ALTER TABLE micro_cc_messages ADD COLUMN IF NOT EXISTS row_index BIGINT")
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS micro_cc_messages_unnumbered_idx
+            ON micro_cc_messages (project_hash, id) WHERE row_index IS NULL
+        """)
+        cur.execute("SELECT 1 FROM micro_cc_messages WHERE row_index IS NULL LIMIT 1")
+        if cur.fetchone():
+            cur.execute("""
+                UPDATE micro_cc_messages m SET row_index = n.position
+                FROM (SELECT id, row_number() OVER (PARTITION BY project_hash ORDER BY id) - 1 AS position
+                      FROM micro_cc_messages
+                      WHERE project_hash IN (SELECT project_hash FROM micro_cc_messages WHERE row_index IS NULL)) n
+                WHERE m.id = n.id AND m.row_index IS NULL
+            """)
+        cur.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS micro_cc_messages_row_idx
+            ON micro_cc_messages (project_hash, row_index)
+        """)
     _messages_table_ready = True
 
 
