@@ -18,7 +18,7 @@ this is why the canvas size is fixed. Never change the viewBox per slide.
 
 ## Register: consulting deck, not poster
 
-This is McKinsey/BCG output, not art. That means:
+This is McKinsey/BCG output, not art. General taste lives in the `design` skill; these are the deck-specific rules:
 
 - Generous whitespace over density. If it's cramped, cut content, don't shrink
   the font.

@@ -72,6 +72,19 @@ async def poll_subagents_tick(app, *, cold_start: bool = False) -> None:
     rows = poll_checkpoints(app._project_dir, app._subagent_poll_cache)
     app._tracked_subagents = [r["target"] for r in rows]
 
+    # Viewed subagent: reload its transcript when messages.jsonl changed.
+    target = app._subagent_viewing_target
+    if target is not None:
+        from micro_cc.utils.msg_store_ import _get_storage_dir
+        try:
+            st = (_get_storage_dir(target) / "messages.jsonl").stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if sig != getattr(app, "_subagent_view_sig", None):
+            app._subagent_view_sig = sig
+            app.enter_subagent_view(target, refresh=True)
+
     if not rows:
         app._subagent_snapshot = []
         app.subagent_status.update("")
