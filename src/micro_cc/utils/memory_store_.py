@@ -2,7 +2,6 @@ import datetime
 import json
 import os
 from pathlib import Path
-from typing import Callable, Optional
 from micro_cc.postgres_store import pg_store_
 from micro_cc.utils.helpers import project_hash as _project_hash
 
@@ -14,25 +13,6 @@ _MEMORY_PATH = Path.home() / ".micro-cc" / "memory.json"
 def _use_postgres() -> bool:
     """Routes to Postgres if MICRO_CC_POSTGRES_URL is set."""
     return bool(os.getenv("MICRO_CC_POSTGRES_URL"))
-
-
-# Post-local-write callback: (project_dir, action, key, description, content).
-_sink: Optional[Callable[[Optional[str], str, str, str, str], None]] = None
-
-
-def set_sink(fn) -> None:
-    """Register a post-local-write callback. None to unregister."""
-    global _sink
-    _sink = fn
-
-
-def _notify_sink(project_dir: Optional[str], action: str, key: str, description: str, content: str) -> None:
-    if _sink is None:
-        return
-    try:
-        _sink(project_dir, action, key, description, content)
-    except Exception as e:
-        print(f"[memory_store_] sink failed for {project_dir!r} key {key!r}: {e}", flush=True)
 
 
 def _project_memory_path(project_dir: str) -> Path:
@@ -62,11 +42,6 @@ def _save(path: Path, store: dict) -> None:
 def _phash(project_dir: str | None) -> str:
     """'' means global scope — see pg_store_._ensure_memory_table."""
     return _project_hash(project_dir) if project_dir else ""
-
-
-def hydrate_local(entries: dict, project_dir: str | None = None) -> None:
-    """Seed local memory from an embedding app's durable copy. entries: {key: {description, content, updated_at}}. Full replace, no sink notify."""
-    _save(_path_for(project_dir), entries)
 
 
 def list_memories(project_dir: str | None = None) -> list:
@@ -115,7 +90,6 @@ def add_memory(key: str, description: str, content: str, project_dir: str | None
         "updated_at": datetime.datetime.now().isoformat(),
     }
     _save(path, store)
-    _notify_sink(project_dir, "add", key, description, content)
     return {"status": "ok", "key": key}
 
 
@@ -139,8 +113,6 @@ def edit_memory(
         store[key]["description"] = new_description
     store[key]["updated_at"] = datetime.datetime.now().isoformat()
     _save(path, store)
-    # Relay merged values, not the partial diff.
-    _notify_sink(project_dir, "edit", key, store[key]["description"], store[key]["content"])
     return {"status": "ok", "key": key}
 
 
@@ -155,5 +127,4 @@ def delete_memory(key: str, project_dir: str | None = None) -> dict:
         return {"status": "missing", "key": key}
     del store[key]
     _save(path, store)
-    _notify_sink(project_dir, "delete", key, "", "")
     return {"status": "ok", "key": key}

@@ -1,8 +1,8 @@
 import asyncio
-import datetime
 import os
 import time
 from functools import partial
+from types import SimpleNamespace
 
 from dotenv import load_dotenv
 
@@ -11,21 +11,19 @@ from micro_cc.models import model_call
 from micro_cc.models.client import thinking_origin
 from micro_cc.utils import system_prompt_
 from micro_cc.models.catalog import DEFAULT_MODEL, DEFAULT_TRIM_BUDGET
-from micro_cc.utils import settings_store_
+from micro_cc.utils import settings_store_, system_prompt_text_, tool_hooks_
 from micro_cc.utils.tool_limits import cap_for, DEFAULT_TOOL_RESULT_CAP, MAX_TOOL_RESULTS_PER_MESSAGE
 from micro_cc.utils.tool_result_storage import persist_and_preview
 from micro_cc.models.schema import function_to_schema
-from micro_cc.skills.skill_loader import get_skill_summary
 from micro_cc.tools.bash_tool import bash_
 from micro_cc.tools.monitor_ import monitor_
 from micro_cc.tools.file_tools_ import read_, write_, edit_, glob_, grep_
 from micro_cc.tools.search_tool_ import search_tools, list_mcps
-from micro_cc.tools.use_tool_ import use_tool_, check_wrapper_shape, inner_block
+from micro_cc.tools.use_tool_ import use_tool_, check_wrapper_shape
 from micro_cc.utils.msg_normalize_ import DISPATCHER, interrupted_text, resolve_call, window_base
 from micro_cc.tools.todo_tools_ import todo_tool_
 from micro_cc.tools.memory_tool_ import memory_
 from micro_cc.tools.search_history_tool_ import search_history_
-from micro_cc.utils import memory_store_
 from micro_cc.tools.skill_tools_ import read_skill, list_skills
 from micro_cc.tools.ask_user_tool import ask_user_question_tool_, validate_ask_questions
 from micro_cc.tools.search_tool_ import (
@@ -41,7 +39,6 @@ from micro_cc.tools.mcp_client_ import resolve_mcp_tools, call_mcp_tool
 from micro_cc.tools.memory_review_ import review_memory
 from micro_cc.utils.msg_store_ import load_summary, load_checkpoint, compact_checkpoint, store_msgs, inflight_path
 from micro_cc.utils.tokenization_simple import token_cutter, token_stats, save_token_stats, detect_cache_miss, record_prompt_segments
-from micro_cc.utils.claude_md_loader import load_claude_md_file
 from micro_cc.models.providers import active_provider
 from micro_cc.utils.tool_safety_ import READ_ONLY_TOOLS, read_only_by_input
 from micro_cc.utils.gate_check_ import needs_approval
@@ -180,10 +177,7 @@ async def claude_loop(
 
     provider = active_provider()  # pinned for the whole turn
 
-    skills_summary = get_skill_summary(project_dir)
-    claude_md_content = load_claude_md_file(project_dir)
     mcp_catalog = get_effective_mcp_catalog(project_dir)
-    package_dir = os.path.dirname(os.path.abspath(__file__))
 
     # The running tool batch on disk: what started and what finished survives a kill -9 (load_msgs reads it back).
     sidecar = inflight_path(project_dir)
@@ -220,108 +214,8 @@ async def claude_loop(
 
     yield {"type": "status", "message": "", "msgs": msgs}
 
-    orchestration_line = (
-        "- Multi-subagent orchestration: read_skill('graph-orchestration') to "
-        "orchestrate headless subagents any time you judge a task benefits "
-        "from parallel or sequenced work."
-    ) if surface == "tui" else ""
-
-    def _build_memory_manifest() -> str | None:
-        """Index memory keys across global and project scopes."""
-        parts = []
-        global_items = memory_store_.list_memories()
-        if global_items:
-            parts.append(
-                "Global (all projects):\n"
-                + "\n".join(f"- {it['key']} — {it['description']}" for it in global_items)
-            )
-        project_items = memory_store_.list_memories(project_dir=project_dir)
-        if project_items:
-            parts.append(
-                "Project (this project_dir only):\n"
-                + "\n".join(f"- {it['key']} — {it['description']}" for it in project_items)
-            )
-        return "\n\n".join(parts) if parts else None
-
-    # Volatile parts of the system prompt; the head is rendered from the conversation's first set (system_prompt_).
-    sections = {name: text for name, text in {
-        "date": datetime.datetime.now().strftime("%B %d, %Y"),
-        "orchestration": orchestration_line,
-        "skills": skills_summary,
-        "claude_md": claude_md_content,
-        "memory": _build_memory_manifest(),
-    }.items() if text}
-
-    def _system_msgs(s: dict) -> list:
-        claude_md_section = f"\n\n<project-instructions>\n{s['claude_md']}\n</project-instructions>" if s.get("claude_md") else ""
-        system_prompt_msg = {
-            "role": "system",
-            "content": f"""You are micro cognitive compute - a CLI assistant. You have full system access and thus using code you can achieve any task.
-
-## Environment
-- You are running LOCALLY on the user's machine (on the metal), NOT a remote server
-- You have direct access to the local filesystem, Desktop, Documents, etc.
-- Project directory: {project_dir}
-- Your own source code lives at: {package_dir} (not project_dir) — plain, editable .py. You can change the harness itself: edit it, then once the user allows it call reload_harness_ (load it with search_tools) to restart into your change, otherwise it never takes effect; the conversation persists across the restart. Before changing the harness, read the customizing-micro-cc skill: it says which changes belong in ~/.micro-cc (they survive updates) and which edit core (overwritten by the next /update).
-- Date: {s.get("date", "")}
-
-## Core Tools (always available)
-- bash_: Execute shell commands (runs in project_dir, use path param or absolute paths for elsewhere)
-- read_: Read file contents with line numbers — also reads image files (png/jpg/gif/webp/bmp) directly, no separate tool needed
-- write_: Create/overwrite files
-- edit_: Surgical string replacement in files
-- glob_: Find files by pattern
-- grep_: Search file contents with regex
-
-## Discoverable Tools
-search_tools is two-step and cheap: `search_tools(action="discover")` lists
-every tool and MCP you could load (name + one-line description, no schemas),
-then `search_tools(action="add", names="browser, deepwiki")` returns the
-schemas of the ones you want — including several at once — as text in its
-result. Those tools are not in your tool list: call each one through the
-fixed dispatcher `use_tool_(name="browser", args=...)` with args matching the
-schema you were given. A call with args that don't match the schema fails
-and the error carries the schema, so retry from that.
-Do this when you need a capability you don't currently have: web research,
-browser, computer_use, message_session_ (list and message other live
-micro-cc sessions), etc.
-{s.get("orchestration", "")}
-
-## Planning Tools
-- todo_tool_: For multi-step complex work, write a todo plan and keep on track.
-
-## Long-term Memory
-memory_ (action=add|edit|get|delete|list, scope=global|project).
-scope="global": cross-project facts (~/.micro-cc/memory.json). scope="project":
-this project only (~/.micro-cc/projects/{{name}}_{{hash}}/memory.json).
-<memory-manifest> lists keys each loop; memory_(action="get", key=...) expands
-one. In-progress state: use todo_tool_ instead.
-
-## Conversation History Search
-conversation grows forever
-search_history_(query=..., limit=...): full-text search over this project's
-whole conversation history, including compacted turns.
-
-{s.get("skills", "")}
-{claude_md_section}
-
-## Guidelines
-- Read files before editing them
-- Use absolute paths when working outside project_dir
-- When writing to user, remove all mannered prose
-""",
-            # cache breakpoint: tools + this prompt, byte-identical across iterations of this call
-            "cache_control": {"type": "ephemeral"},
-        }
-        if not s.get("memory"):
-            return [system_prompt_msg]
-        # Own system block with its own cache breakpoint.
-        memory_manifest_msg = {
-            "role": "system",
-            "content": f"## Long-term Memory\nKey+description index for both scopes — call memory_(action=\"get\", key=..., scope=...) to expand an entry.\n\n{s['memory']}",
-            "cache_control": {"type": "ephemeral"},
-        }
-        return [system_prompt_msg, memory_manifest_msg]
+    # The system prompt's sections as of now; the head is rendered from the conversation's first set (system_prompt_).
+    sections = system_prompt_text_.sections(project_dir, surface)
 
     images = [encoded_image] if isinstance(encoded_image, str) else (encoded_image or [])
     if query is None:
@@ -389,7 +283,7 @@ whole conversation history, including compacted turns.
                 "to restart into the change; the conversation is kept.\n</reload-pending>"
             )
 
-        current_manifest = _build_memory_manifest()  # Mid-turn edits surfaced as delta
+        current_manifest = system_prompt_text_.memory_manifest(project_dir)  # Mid-turn edits surfaced as delta
         if current_manifest is not None and current_manifest != _last_shown_manifest:
             status_sections.append(
                 "<memory-manifest-update>\nMemory changed since this turn started "
@@ -414,7 +308,7 @@ whole conversation history, including compacted turns.
             )
         else:
             trimmed_rest = token_cutter(msgs, max_tokens)
-        system_msgs = _system_msgs(system_prompt_.head(msgs, trimmed_rest))
+        system_msgs = system_prompt_text_.render(system_prompt_.head(msgs, trimmed_rest), project_dir)
         trimmed_loop_msgs = system_msgs + trimmed_rest + status_msgs  # Cache: system, memory, transcript, ephemeral
 
         record_prompt_segments(
@@ -623,6 +517,12 @@ whole conversation history, including compacted turns.
                         pass  # disk full: the sidecar is a crash record, the tool still runs and its result is stored
 
                 async def _run_and_record(c):
+                    # Tool hooks (~/.micro-cc/hooks): may change the args, or answer the call so it never runs.
+                    c["args"], instead = await tool_hooks_.before(c["name"], c["args"], project_dir)
+                    if instead is not None:
+                        c["result"], c["done"] = instead, True
+                        _note({"id": c["id"], "result": _result_text(instead, c["name"])})
+                        return
                     c["started"] = True
                     _note({"id": c["id"], "started": True})
                     try:
@@ -633,11 +533,13 @@ whole conversation history, including compacted turns.
                                 headers=route.get("headers"), entry=route.get("entry"), project_dir=project_dir,
                             )
                         else:
-                            c["result"] = await execute_tool_call(inner_block(c["tb"]), tools, project_dir, model)
+                            call = SimpleNamespace(name=c["name"], input=c["args"], id=c["id"])  # use_tool_'s inner call
+                            c["result"] = await execute_tool_call(call, tools, project_dir, model)
                     except Exception as e:
                         c["result"] = f"Tool error ({c['name']}): {type(e).__name__}: {e}"
                     c["done"] = True
                     _note({"id": c["id"], "result": _result_text(c["result"], c["name"])})  # text only, capped
+                    await tool_hooks_.after(c["name"], c["args"], c["result"], project_dir)
 
                 # Reads in a row run in parallel; a mutating tool runs alone.
                 for batch in _partition_tool_batches([c for c in calls if not c["error"] and c["run"]]):

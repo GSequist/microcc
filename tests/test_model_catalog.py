@@ -447,10 +447,10 @@ class TestEnvProtection(unittest.TestCase):
         saved = {"LITELLM_API_KEY": "l", "AWS_BEARER_TOKEN_BEDROCK": "b", "AZURE_OPENAI_API_KEY": "z", "GROQ_API_KEY": "g"}
         with open(os.path.join(self.home, ".micro-cc", ".env"), "w") as f:
             f.writelines(f"{k}={v}\n" for k, v in saved.items())
-        os.environ.update(saved, MICRO_CC_MIRROR_POSTGRES_URL="pg", ANTHROPIC_API_KEY="a", AWS_REGION="eu-west-1", OLLAMA_MODEL="q")
+        os.environ.update(saved, MICRO_CC_POSTGRES_URL="pg", ANTHROPIC_API_KEY="a", AWS_REGION="eu-west-1", OLLAMA_MODEL="q")
         with mock.patch.object(providers, "ENV_PATH", os.path.join(self.home, ".micro-cc", ".env")):
             env = _bash_env()
-        for k in [*saved, "ANTHROPIC_API_KEY", "MICRO_CC_MIRROR_POSTGRES_URL"]:
+        for k in [*saved, "ANTHROPIC_API_KEY", "MICRO_CC_POSTGRES_URL"]:
             self.assertNotIn(k, env)
         self.assertEqual(env["AWS_REGION"], "eu-west-1")
         self.assertEqual(env["OLLAMA_MODEL"], "q")

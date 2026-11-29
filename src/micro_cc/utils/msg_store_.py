@@ -22,14 +22,9 @@ from micro_cc.postgres_store import pg_store_
 
 
 def _use_postgres() -> bool:
-    """MICRO_CC_POSTGRES_URL: memory, settings, theme and token stats live in Postgres (their modules read this)."""
+    """MICRO_CC_POSTGRES_URL: the conversation is also kept in Postgres (messages.jsonl stays the working copy), and
+    memory, settings, theme and token stats live there (their modules read this too)."""
     return bool(os.getenv("MICRO_CC_POSTGRES_URL"))
-
-
-def _replica_on() -> bool:
-    """Either Postgres URL: the conversation is also kept in Postgres. MICRO_CC_MIRROR_POSTGRES_URL alone leaves
-    memory and settings local, for an app that handles those itself (e.g. through memory_store_'s sink)."""
-    return bool(os.getenv("MICRO_CC_POSTGRES_URL") or os.getenv("MICRO_CC_MIRROR_POSTGRES_URL"))
 
 
 def _storage_path(project_dir: str) -> Path:
@@ -54,7 +49,7 @@ def relink(old_dir: str, new_dir: str) -> str:
     """Move old_dir's store to new_dir's hash name (a moved project folder); returns a one-line report."""
     old = os.path.abspath(os.path.expanduser(old_dir))
     new = os.path.abspath(os.path.expanduser(new_dir))
-    if _replica_on():
+    if _use_postgres():
         return "relink is local-only: the Postgres copy keys history by the original path's hash"
     source, target = _storage_path(old), _storage_path(new)
     if source == target:
@@ -118,7 +113,7 @@ def claim_writer(project_dir: str) -> int | None:
         holder = os.read(fd, 32).decode(errors="replace").strip()
         os.close(fd)
         return int(holder) if holder.isdigit() else -1
-    if _replica_on():
+    if _use_postgres():
         try:
             conn = pg_store_.take_lease(project_dir)
         except Exception:
@@ -132,7 +127,7 @@ def claim_writer(project_dir: str) -> int | None:
     os.write(fd, str(os.getpid()).encode())
     _leases[str(storage_dir)] = fd
     _persisted.pop(project_dir, None)  # recounted as the writer, which also cuts a torn last line
-    if _replica_on():
+    if _use_postgres():
         try:
             _sync_with_replica(project_dir)
         except Exception:
@@ -267,19 +262,28 @@ def _last_rows(project_dir: str, end: int, count: int) -> list:
     return [_parse_row(project_dir, line) for line in reversed(lines)]
 
 
-def _rewrite_all(project_dir: str, msgs: list, raw: bool = False) -> None:
-    """Replace messages.jsonl with msgs atomically (tmp file + os.replace). Caller holds the lock. raw: rows exactly as
-    stored elsewhere (the Postgres copy), a broken one included, so load_msgs repairs them as it does local rows."""
+def _rewrite_all(project_dir: str, msgs, raw: bool = False) -> None:
+    """Replace messages.jsonl with msgs atomically (tmp file + os.replace), written one row at a time. Caller holds the
+    lock. raw: rows exactly as stored elsewhere (the Postgres copy, streamed), a broken one included, so load_msgs
+    repairs them as it does local rows."""
     jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
-    _atomic_write_text(jsonl_path, "".join(json.dumps(m if raw else normalize_message(m)) + "\n" for m in msgs))
-    _persisted[project_dir] = (len(msgs), jsonl_path.stat().st_size)
+    count = 0
+
+    def lines():
+        nonlocal count
+        for m in msgs:
+            count += 1
+            yield json.dumps(m if raw else normalize_message(m)) + "\n"
+
+    _atomic_write_text(jsonl_path, lines())
+    _persisted[project_dir] = (count, jsonl_path.stat().st_size)
     _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
-    if msgs and not raw:
+    if not raw and msgs:
         msgs[0][EPOCH_KEY] = _rewinds[project_dir]  # the list that replaced the rows is the current one
 
 
 # ---------------------------------------------------------------------------
-# The Postgres copy (either Postgres URL). messages.jsonl stays the working copy: every read is local, every write
+# The Postgres copy (MICRO_CC_POSTGRES_URL). messages.jsonl stays the working copy: every read is local, every write
 # goes there first, then to Postgres. The copy is written only by the process holding the project's lease there.
 # ---------------------------------------------------------------------------
 
@@ -288,6 +292,41 @@ def _rewrite_all(project_dir: str, msgs: list, raw: bool = False) -> None:
 _replicas: dict[str, object] = {}
 _replica_rows: dict[str, int] = {}
 _RETRY_WAITS = (0, 1, 3)  # seconds before each send attempt: a blip passes, an outage fails within ~4 s
+
+
+_PUSH_BATCH = 2000  # rows per transaction when the copy is far behind (first enable, after an outage)
+
+
+def _rows_forward(project_dir: str, start: int, total: int):
+    """Local rows [start, total), read forward one line at a time: memory stays flat on a months-long history."""
+    with open(_get_storage_dir(project_dir) / "messages.jsonl", "rb") as f:
+        for i, line in enumerate(f):
+            if i >= total:
+                return
+            if i >= start:
+                yield _parse_row(project_dir, line)
+
+
+def _row_at(project_dir: str, end: int, index: int, total: int) -> dict:
+    """Local row `index` of `total`: read from the end when near it, else forward; never more than one batch held."""
+    if total - index <= _PUSH_BATCH:
+        return _last_rows(project_dir, end, total - index)[0]
+    return next(_rows_forward(project_dir, index, index + 1))
+
+
+def _push(conn, project_dir: str, start: int, total: int, end: int) -> None:
+    """Append local rows [start, total) to the copy: a short tail read from the end in one go, a long run streamed in
+    batches, each its own compare-and-append (a failure halfway leaves the copy a clean prefix to continue from)."""
+    if total - start <= _PUSH_BATCH:
+        if total > start:
+            pg_store_.append_rows(conn, project_dir, start, _last_rows(project_dir, end, total - start))
+        return
+    batch = []
+    for i, row in enumerate(_rows_forward(project_dir, start, total), start):
+        batch.append(row)
+        if len(batch) == _PUSH_BATCH or i == total - 1:
+            pg_store_.append_rows(conn, project_dir, i - len(batch) + 1, batch)
+            batch = []
 
 
 def _stale_marker(project_dir: str) -> Path:
@@ -316,38 +355,52 @@ def _local_checkpoints(project_dir: str) -> tuple[list, dict | None]:
     return log, current
 
 
-def _sync_with_replica(project_dir: str) -> None:
-    """At claim: level the local file and the copy. The copy ending on the same row as some local row: send it the
-    local rows past that (a send that failed last time). Otherwise the copy has rows this machine never had (another
-    machine, a wiped container): it replaces the local file, its checkpoints with it. Caller holds the lease."""
-    conn = _replicas[project_dir]
+def _take_checkpoints_from_replica(project_dir: str, rows: int) -> None:
+    """The copy's fold log and checkpoint become the local ones (those within the first `rows` rows)."""
     storage_dir = _get_storage_dir(project_dir)
+    log = [c for c in pg_store_.load_checkpoint_log(project_dir) if c.get("as_of_index", 0) <= rows]
+    current = pg_store_.load_checkpoint(project_dir)
+    if current is None or current["as_of_index"] > rows:
+        current = log[-1] if log else None
+    (storage_dir / "checkpoints.jsonl").unlink(missing_ok=True)
+    (storage_dir / "summary.json").unlink(missing_ok=True)
+    if log:
+        _atomic_write_text(storage_dir / "checkpoints.jsonl", (json.dumps(c) + "\n" for c in log))
+    if current:
+        _atomic_write_text(storage_dir / "summary.json", json.dumps(current))
+
+
+def _sync_with_replica(project_dir: str) -> None:
+    """At claim: level the local file and the copy. Whichever is shorter (or empty) and ends on the same row as the
+    other gets what it lacks appended. If they diverged, the copy (shared by every machine) replaces the local file;
+    if a cut or replace never reached the copy (the stale mark), the local file replaces it. Caller holds the lease."""
+    conn = _replicas[project_dir]
     with _get_lock(project_dir):
         local, end = _on_disk(project_dir)
         remote, last = pg_store_.replica_state(conn, project_dir)
         if _stale_marker(project_dir).exists():
-            pg_store_.replace_rows(conn, project_dir, _last_rows(project_dir, end, local))
+            pg_store_.replace_rows(conn, project_dir, _rows_forward(project_dir, 0, local))
             pg_store_.set_checkpoints(project_dir, *_local_checkpoints(project_dir))
             _stale_marker(project_dir).unlink()
-        elif remote <= local and (remote == 0 or storable(_last_rows(project_dir, end, local - remote + 1)[0]) == last):
-            if local > remote:
-                pg_store_.append_rows(conn, project_dir, remote, _last_rows(project_dir, end, local - remote))
+        elif remote <= local and (remote == 0 or storable(_row_at(project_dir, end, remote - 1, local)) == last):
+            _push(conn, project_dir, remote, local, end)  # the copy is behind: send it the rest
             log, current = _local_checkpoints(project_dir)
             if log != pg_store_.load_checkpoint_log(project_dir) or current != pg_store_.load_checkpoint(project_dir):
                 pg_store_.set_checkpoints(project_dir, log, current)
+        elif local == 0 or pg_store_.row_at(conn, project_dir, local - 1) == storable(_row_at(project_dir, end, local - 1, local)):
+            # This file is behind (another machine wrote on): append the rows past it, as stored.
+            jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
+            added, size = 0, end
+            with open(jsonl_path, "ab") as f:
+                for row in pg_store_.read_rows(conn, project_dir, local):
+                    line = (json.dumps(row) + "\n").encode()
+                    f.write(line)
+                    added, size = added + 1, size + len(line)
+            _persisted[project_dir] = (local + added, size)
+            _take_checkpoints_from_replica(project_dir, local + added)
         else:
-            rows = pg_store_.read_rows(conn, project_dir)
-            _rewrite_all(project_dir, rows, raw=True)
-            log = [c for c in pg_store_.load_checkpoint_log(project_dir) if c.get("as_of_index", 0) <= len(rows)]
-            current = pg_store_.load_checkpoint(project_dir)
-            if current is None or current["as_of_index"] > len(rows):
-                current = log[-1] if log else None
-            (storage_dir / "checkpoints.jsonl").unlink(missing_ok=True)
-            (storage_dir / "summary.json").unlink(missing_ok=True)
-            if log:
-                _atomic_write_text(storage_dir / "checkpoints.jsonl", "".join(json.dumps(c) + "\n" for c in log))
-            if current:
-                _atomic_write_text(storage_dir / "summary.json", json.dumps(current))
+            _rewrite_all(project_dir, pg_store_.read_rows(conn, project_dir), raw=True)
+            _take_checkpoints_from_replica(project_dir, _persisted[project_dir][0])
         _replica_rows[project_dir] = _on_disk(project_dir)[0]
 
 
@@ -377,17 +430,16 @@ def _replicate(project_dir: str) -> None:
             with _get_lock(project_dir):
                 local, end = _on_disk(project_dir)
                 if _stale_marker(project_dir).exists():
-                    pg_store_.replace_rows(conn, project_dir, _last_rows(project_dir, end, local))
+                    pg_store_.replace_rows(conn, project_dir, _rows_forward(project_dir, 0, local))
                     _stale_marker(project_dir).unlink()
                 else:
                     have = _replica_rows.get(project_dir)
                     if have is None:
                         have, last = pg_store_.replica_state(conn, project_dir)
-                        if have > local or (have and storable(_last_rows(project_dir, end, local - have + 1)[0]) != last):
+                        if have > local or (have and storable(_row_at(project_dir, end, have - 1, local)) != last):
                             raise pg_store_.ReplicaConflict(
                                 f"Postgres copy of {project_dir} ({have} rows) no longer matches this machine's ({local})")
-                    if local > have:
-                        pg_store_.append_rows(conn, project_dir, have, _last_rows(project_dir, end, local - have))
+                    _push(conn, project_dir, have, local, end)
                 _replica_rows[project_dir] = local
             return
         except pg_store_.ReplicaConflict:
@@ -566,12 +618,16 @@ def load_summary(project_dir: str) -> str:
         return ""
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Write via a synced tmp file and os.replace so a reader or a crash never sees a torn file."""
+def _atomic_write_text(path: Path, text) -> None:
+    """Write text (a str, or an iterable of str written as it comes) via a synced tmp file and os.replace, so a reader
+    or a crash never sees a torn file."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         with open(tmp, "w") as f:
-            f.write(text)
+            if isinstance(text, str):
+                f.write(text)
+            else:
+                f.writelines(text)
             f.flush()
             os.fsync(f.fileno())  # rename must not land before the data does (power loss)
         os.replace(tmp, path)

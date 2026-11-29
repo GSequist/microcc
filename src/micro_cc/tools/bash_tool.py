@@ -17,7 +17,7 @@ from micro_cc.utils.msg_store_ import _get_storage_dir
 _SHELL = shutil.which("bash") or "/bin/bash"
 
 # Env vars stripped from bash_ subprocesses: built-in and provider keys, plus MICROCC_BASH_ENV_DENYLIST.
-_DENIED_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "OPENAI_API_KEY", "MICRO_CC_POSTGRES_URL", "MICRO_CC_MIRROR_POSTGRES_URL"}
+_DENIED_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "OPENAI_API_KEY", "MICRO_CC_POSTGRES_URL"}
 
 
 def _bash_env() -> dict:

@@ -17,9 +17,7 @@ def _connect():
             "Postgres backend selected but psycopg isn't installed — "
             "run `pip install micro-cc[postgres]`"
         ) from e
-    # Embedding apps set the mirror URL so memory and settings stay local; either URL turns the copy on.
-    url = os.environ.get("MICRO_CC_MIRROR_POSTGRES_URL") or os.environ["MICRO_CC_POSTGRES_URL"]
-    conn = psycopg.connect(url, autocommit=True)
+    conn = psycopg.connect(os.environ["MICRO_CC_POSTGRES_URL"], autocommit=True)
     schema_.ensure_all(conn)
     return conn
 
@@ -64,14 +62,26 @@ def replica_state(conn, project_dir: str) -> tuple[int, dict | None]:
     return (row[0] + 1, row[1]) if row else (0, None)
 
 
-def read_rows(conn, project_dir: str, start: int = 0) -> list:
-    """The copy's rows from row `start` on, as stored (unrepaired)."""
+def row_at(conn, project_dir: str, index: int) -> dict | None:
+    """The copy's row `index`, as stored; None past its end."""
     with conn.cursor() as cur:
+        cur.execute("SELECT message FROM micro_cc_messages WHERE project_hash = %s AND row_index = %s",
+                    (project_hash(project_dir), index))
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def read_rows(conn, project_dir: str, start: int = 0):
+    """The copy's rows from row `start` on, as stored (unrepaired), streamed through a server-side cursor 2,000 at a
+    time: a months-long history never sits in memory whole."""
+    with conn.transaction(), conn.cursor(name="micro_cc_read_rows") as cur:
+        cur.itersize = 2000
         cur.execute(
             "SELECT message FROM micro_cc_messages WHERE project_hash = %s AND row_index >= %s ORDER BY row_index",
             (project_hash(project_dir), start),
         )
-        return [row[0] for row in cur.fetchall()]
+        for row in cur:
+            yield row[0]
 
 
 def append_rows(conn, project_dir: str, start: int, rows: list) -> None:
@@ -87,21 +97,22 @@ def append_rows(conn, project_dir: str, start: int, rows: list) -> None:
             _touch_session(cur, phash, project_dir)  # parent row before its messages (FK)
             cur.executemany(
                 "INSERT INTO micro_cc_messages (project_hash, row_index, message) VALUES (%s, %s, %s)",
-                [(phash, start + i, json.dumps(storable(m))) for i, m in enumerate(rows)],
+                ((phash, start + i, json.dumps(storable(m))) for i, m in enumerate(rows)),
             )
     except psycopg.errors.UniqueViolation as e:  # another writer inserted the same row numbers between check and insert
         raise ReplicaConflict(f"Postgres copy of {project_dir} changed under this writer") from e
 
 
 def replace_rows(conn, project_dir: str, rows: list) -> None:
-    """Make the copy exactly rows, in one transaction: a failure leaves it as it was."""
+    """Make the copy exactly rows (any iterable, consumed as it is sent), in one transaction: a failure leaves it
+    as it was."""
     phash = project_hash(project_dir)
     with conn.transaction(), conn.cursor() as cur:
         _touch_session(cur, phash, project_dir)
         cur.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s", (phash,))
         cur.executemany(
             "INSERT INTO micro_cc_messages (project_hash, row_index, message) VALUES (%s, %s, %s)",
-            [(phash, i, json.dumps(storable(m))) for i, m in enumerate(rows)],
+            ((phash, i, json.dumps(storable(m))) for i, m in enumerate(rows)),
         )
 
 

@@ -340,7 +340,6 @@ class PostgresPagingTests(PagingTests):
         env = patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": PG_URL})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("MICRO_CC_MIRROR_POSTGRES_URL", None)
         self.pd = tempfile.mkdtemp()
         self.addCleanup(self.wipe)
         msg_store_.claim_writer(self.pd)
@@ -348,7 +347,7 @@ class PostgresPagingTests(PagingTests):
 
     def copy_equals_local(self):
         conn = msg_store_._replicas[self.pd]
-        self.assertEqual(pg_store_.read_rows(conn, self.pd), _all_rows(self.pd))
+        self.assertEqual(list(pg_store_.read_rows(conn, self.pd)), _all_rows(self.pd))
         self.assertEqual(pg_store_.load_checkpoint_log(self.pd), msg_store_._local_checkpoints(self.pd)[0])
         msg_store_.release_writer(self.pd)
 

@@ -238,29 +238,17 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(inbox.peek_pending_count(self.pd), 0)
 
 
-class MirrorUrlTests(unittest.TestCase):
-    def test_mirror_url_wins_for_pg_store_and_is_hidden_from_the_model_shell(self):
+class PostgresUrlTests(unittest.TestCase):
+    def test_pg_store_uses_the_url_and_the_model_shell_never_sees_it(self):
         from micro_cc.tools.bash_tool import _bash_env
-        env = {"MICRO_CC_MIRROR_POSTGRES_URL": "postgresql://mirror/db", "MICRO_CC_POSTGRES_URL": "postgresql://main/db"}
         seen = []
         fake = type("P", (), {"connect": staticmethod(lambda url, **kw: seen.append(url) or (_ for _ in ()).throw(RuntimeError("stop")))})
-        with patch.dict(os.environ, env), patch.dict(sys.modules, {"psycopg": fake}):
+        with patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": "postgresql://main/db"}), patch.dict(sys.modules, {"psycopg": fake}):
             with self.assertRaises(RuntimeError):
                 pg_store_._connect()
             hidden = _bash_env()
-        self.assertEqual(seen, ["postgresql://mirror/db"])
-        self.assertNotIn("MICRO_CC_MIRROR_POSTGRES_URL", hidden)
-        self.assertNotIn("MICRO_CC_POSTGRES_URL", hidden)
-
-    def test_falls_back_to_main_url_and_ignores_crm_name(self):
-        env = {"CRM_POSTGRES_URL": "postgresql://crm/db", "MICRO_CC_POSTGRES_URL": "postgresql://main/db"}
-        seen = []
-        fake = type("P", (), {"connect": staticmethod(lambda url, **kw: seen.append(url) or (_ for _ in ()).throw(RuntimeError("stop")))})
-        with patch.dict(os.environ, env), patch.dict(sys.modules, {"psycopg": fake}):
-            os.environ.pop("MICRO_CC_MIRROR_POSTGRES_URL", None)
-            with self.assertRaises(RuntimeError):
-                pg_store_._connect()
         self.assertEqual(seen, ["postgresql://main/db"])
+        self.assertNotIn("MICRO_CC_POSTGRES_URL", hidden)
 
 
 class HeadlessResumeTests(LoopCase):
@@ -471,7 +459,6 @@ class PostgresBackendTests(LoopCase):
         env = patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": PG_URL})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("MICRO_CC_MIRROR_POSTGRES_URL", None)
         self.pd = self.tmp.name
         self.addCleanup(self.wipe)
 

@@ -19,6 +19,7 @@ Rule: put the change in a mod or a config file below. Edit core only when nothin
 | Colors | `theme.json` (or `/theme`) |
 | Add or tweak a model | `models.json` |
 | Skill | `skills/<name>/SKILL.md` |
+| A rule on tool calls: block, approve, rewrite args, audit | a hook in `hooks/<name>.py` (read the `tool-hooks` skill) |
 
 ## Mods
 

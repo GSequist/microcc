@@ -1,4 +1,4 @@
-"""The Postgres copy (MICRO_CC_POSTGRES_URL or MICRO_CC_MIRROR_POSTGRES_URL): messages.jsonl stays the working copy,
+"""The Postgres copy (MICRO_CC_POSTGRES_URL): messages.jsonl stays the working copy,
 Postgres holds the same rows and checkpoints after every write, a fresh machine (a wiped container) continues from
 it, one writer at a time across machines, and failures fail loud without losing or resurrecting rows. Broken rows,
 torn tails, unstorable text, interrupted calls and a provider switch all survive the trip.
@@ -28,7 +28,7 @@ from micro_cc.models import ContentBlock, Response  # noqa: E402
 from micro_cc.models.apis import anthropic_messages, openai_chat, openai_responses  # noqa: E402
 from micro_cc.models.client import _origin, drop_foreign_thinking  # noqa: E402
 from micro_cc.postgres_store import pg_store_  # noqa: E402
-from micro_cc.utils import memory_store_, msg_store_, system_prompt_  # noqa: E402
+from micro_cc.utils import msg_store_, system_prompt_  # noqa: E402
 from micro_cc.utils.helpers import project_hash  # noqa: E402
 from micro_cc.utils.msg_normalize_ import EPOCH_KEY, UNREADABLE_ROW, window_base  # noqa: E402
 from micro_cc.utils.msg_store_ import (  # noqa: E402
@@ -58,7 +58,7 @@ def transcript(n: int, start: int = 0) -> list:
 
 def pg_rows(pd: str) -> list:
     with pg_store_._connect() as conn:
-        return pg_store_.read_rows(conn, pd)
+        return list(pg_store_.read_rows(conn, pd))
 
 
 def local_rows(pd: str) -> list:
@@ -85,7 +85,6 @@ class ReplicaCase(LoopCase):
         env = patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": PG_URL})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("MICRO_CC_MIRROR_POSTGRES_URL", None)
         waits = patch.object(msg_store_, "_RETRY_WAITS", (0, 0, 0))
         waits.start()
         self.addCleanup(waits.stop)
@@ -188,12 +187,67 @@ class CopyTests(ReplicaCase):
         self.assertEqual(search_msgs(self.pd, "role"), [])  # text, not JSON keys
         self.assertEqual(msg_store_.last_typed_request(self.pd), "row 28")
 
-    def test_the_mirror_url_alone_copies_messages_and_leaves_memory_local(self):
-        with patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": "", "MICRO_CC_MIRROR_POSTGRES_URL": PG_URL}):
-            store_msgs(self.pd, transcript(4))
-            self.assertEqual(contents(pg_rows(self.pd)), [f"row {i}" for i in range(4)])
-            self.assertFalse(memory_store_._use_postgres())  # an app's memory gating stays its own
+
+class BackfillTests(ReplicaCase):
+    """At claim, whichever side is shorter (or empty) gets what it lacks; diverged copies take Postgres."""
+
+    def test_an_existing_local_history_fills_an_empty_copy(self):
+        with patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": ""}):  # months of local use before the copy was on
+            store_msgs(self.pd, transcript(30))
+            fold(self.pd, 20, "S20")
             release_writer(self.pd)
+        self.assertIsNone(claim_writer(self.pd))
+        self.assertLevel()
+        self.assertEqual(len(pg_rows(self.pd)), 30)
+        self.assertEqual(pg_store_.load_checkpoint(self.pd)["content"], "S20")
+
+    def test_a_machine_that_fell_behind_gets_only_the_missing_rows_appended(self):
+        store_msgs(self.pd, transcript(10))
+        fold(self.pd, 8, "S8")
+        release_writer(self.pd)
+        path = _get_storage_dir(self.pd) / "messages.jsonl"
+        path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:6]))  # this machine stopped at row 6
+        (_get_storage_dir(self.pd) / "summary.json").unlink()
+        (_get_storage_dir(self.pd) / "checkpoints.jsonl").unlink()
+        inode = path.stat().st_ino
+        self.assertIsNone(claim_writer(self.pd))
+        self.assertEqual(path.stat().st_ino, inode)  # appended to, not rewritten
+        self.assertLevel()
+        self.assertEqual(len(local_rows(self.pd)), 10)
+        self.assertEqual(load_checkpoint(self.pd)["content"], "S8")  # Postgres's checkpoint came with the rows
+
+    def test_diverged_copies_take_postgres(self):
+        store_msgs(self.pd, transcript(10))
+        release_writer(self.pd)
+        with pg_store_._connect() as conn:  # another machine rewound to 8 and wrote on
+            conn.execute("DELETE FROM micro_cc_messages WHERE project_hash = %s AND row_index >= 8", (project_hash(self.pd),))
+            for i, text in ((8, "theirs 8"), (9, "theirs 9"), (10, "theirs 10")):
+                conn.execute("INSERT INTO micro_cc_messages (project_hash, row_index, message) VALUES (%s, %s, %s)",
+                             (project_hash(self.pd), i, json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": text})))
+        claim_writer(self.pd)
+        self.assertLevel()
+        self.assertEqual(contents(local_rows(self.pd))[-3:], ["theirs 8", "theirs 9", "theirs 10"])
+
+    def test_a_long_backfill_goes_in_batches_and_resumes_after_a_failure(self):
+        with patch.dict(os.environ, {"MICRO_CC_POSTGRES_URL": ""}):
+            store_msgs(self.pd, transcript(10))
+            release_writer(self.pd)
+        real, calls = pg_store_.append_rows, []
+
+        def flaky(conn, pd, start, rows):
+            calls.append((start, len(rows)))
+            if len(calls) == 2:
+                raise ConnectionError("dropped")
+            return real(conn, pd, start, rows)
+
+        with patch.object(msg_store_, "_PUSH_BATCH", 3), patch.object(pg_store_, "append_rows", flaky):
+            with self.assertRaises(ConnectionError):
+                claim_writer(self.pd)
+            self.assertEqual(contents(pg_rows(self.pd)), [f"row {i}" for i in range(3)])  # a clean prefix
+            self.assertIsNone(claim_writer(self.pd))  # continues from row 3
+        self.assertLevel()
+        self.assertEqual(calls[:2], [(0, 3), (3, 3)])
+        self.assertEqual(calls[2], (3, 3))
 
 
 class LeaseTests(ReplicaCase):

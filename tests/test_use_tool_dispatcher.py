@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from micro_cc import claude_loop_ as loop_mod
+from micro_cc.utils import memory_store_
 from micro_cc.models import ContentBlock, Response
 from micro_cc.models.apis.anthropic_messages import _stealth_tools, _unstealth_name
 from micro_cc.models.schema import function_to_schema
@@ -102,7 +103,7 @@ class LoopCase(unittest.IsolatedAsyncioTestCase):
             patch.object(loop_mod, "load_summary", lambda _: ""),
             patch.object(loop_mod, "compact_checkpoint", AsyncMock(return_value=None)),
             patch.object(loop_mod, "save_token_stats", lambda _: None),
-            patch.object(loop_mod.memory_store_, "list_memories", lambda **_: []),
+            patch.object(memory_store_, "list_memories", lambda **_: []),
         ):
             cm.start()
             self.addCleanup(cm.stop)
