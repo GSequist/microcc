@@ -6,6 +6,10 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.144": [
+        "Web search works without a key now: results come keyless, and /login -> Web search adds a SerpAPI key for Google results",
+        "Logging into a provider no longer wipes other keys saved in ~/.micro-cc/.env",
+    ],
     "0.2.139": [
         "/optimize checks your OS and terminal, then installs and configures the best one (images, colors, Shift+Enter): Ghostty on macOS, WezTerm on WSL/Windows",
         "Removed /message-session: just ask to message another session and the model does it",

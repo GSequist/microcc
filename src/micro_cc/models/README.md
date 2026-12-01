@@ -25,7 +25,7 @@ claude_loop_ / summary / memory review / vision / image captions
                  Response / StreamEvent              types.py
 ```
 
-- **`catalog.json`** is the source of truth: providers, models, login prompts. The
+- **`catalog.json`** is the source of truth: providers, models, non-LLM `services` (e.g. web search), login prompts. The
   website's model table reads the same file from GitHub.
 - **`catalog.py`** merges the layers (packaged → `~/.micro-cc/cache/catalog.json` →
   legacy `~/.micro-cc/models.json` → `~/.micro-cc/catalog.json`) once at import, with

@@ -6,7 +6,7 @@ import subprocess
 
 from dotenv import dotenv_values, load_dotenv
 
-from micro_cc.models.catalog import LOGIN_OPTIONAL, PROVIDERS, ROUTING
+from micro_cc.models.catalog import PROVIDERS, ROUTING
 
 ENV_PATH = os.path.expanduser("~/.micro-cc/.env")
 
@@ -104,4 +104,4 @@ def routing_env_keys() -> list:
     for p in PROVIDERS.values():
         keys.update(p.get("requires", []))
         keys.update(p[k] for k in ("base_url_env", "api_key_env") if k in p)
-    return sorted(keys - set(LOGIN_OPTIONAL))
+    return sorted(keys)

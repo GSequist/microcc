@@ -220,6 +220,18 @@ def _check_provider(p) -> dict:
     return out
 
 
+def _check_service(sv) -> dict:
+    """Validated fields of one non-LLM service (name + login prompts); unknown keys dropped."""
+    if not isinstance(sv, dict):
+        return {}
+    out = {}
+    if isinstance(sv.get("name"), str):
+        out["name"] = sv["name"]
+    if isinstance(sv.get("login"), dict) and all(isinstance(v, str) for v in sv["login"].values()):
+        out["login"] = sv["login"]
+    return out
+
+
 # --- merging ----------------------------------------------------------------
 
 _NESTED = ("ids", "reasoning", "compat", "login")
@@ -235,10 +247,10 @@ def _merge(cur: dict, fields: dict) -> None:
 
 
 def build_catalog() -> dict:
-    """Every layer merged: models, options (file order), default, providers, routing, login_optional, status."""
+    """Every layer merged: models, options (file order), default, providers, routing, services, status."""
     status = {"skipped": []}
     models, options, default = {}, [], None
-    providers, routing, login_optional = {}, [], {}
+    providers, routing, services = {}, [], {}
     for name, doc in _read_layers(status):
         entries, layer_default, skipped = validate_catalog(doc)
         status["skipped"] += [f"{name} {s}" for s in skipped]
@@ -263,12 +275,21 @@ def build_catalog() -> dict:
                 status["skipped"].append(f"{name} provider {pid}: new provider needs name and a known api")
         if isinstance(doc.get("routing"), list):
             routing = [x for x in doc["routing"] if isinstance(x, str)]
-        if isinstance(doc.get("login_optional"), dict):
-            login_optional.update({k: v for k, v in doc["login_optional"].items() if isinstance(v, str)})
+
+        for sid, sv in (doc.get("services") if isinstance(doc.get("services"), dict) else {}).items():
+            fields = _check_service(sv)
+            if sid in services:
+                _merge(services[sid], fields)
+            elif sid in providers:
+                status["skipped"].append(f"{name} service {sid}: id clashes with a provider")
+            elif "name" in fields and fields.get("login"):
+                services[sid] = fields
+            else:
+                status["skipped"].append(f"{name} service {sid}: new service needs name and login prompts")
 
     routing = [p for p in routing if p in providers] + [p for p in providers if p not in routing]
     return {"models": models, "options": options, "default": default, "providers": providers,
-            "routing": routing, "login_optional": login_optional, "status": status}
+            "routing": routing, "services": services, "status": status}
 
 
 # What shipped with this version; tests compare layers against it.
@@ -278,7 +299,7 @@ _BUILTIN_OPTIONS = list(_BUILTIN_MODELS)
 
 _CATALOG = build_catalog()
 MODELS, MODEL_OPTIONS, DEFAULT_MODEL = _CATALOG["models"], _CATALOG["options"], _CATALOG["default"]
-PROVIDERS, ROUTING, LOGIN_OPTIONAL = _CATALOG["providers"], _CATALOG["routing"], _CATALOG["login_optional"]
+PROVIDERS, ROUTING, SERVICES = _CATALOG["providers"], _CATALOG["routing"], _CATALOG["services"]
 CATALOG_STATUS = _CATALOG["status"]
 
 
@@ -292,17 +313,16 @@ def compat(provider: str) -> dict:
     return PROVIDERS.get(provider, {}).get("compat", {})
 
 
-def login_sequence(provider: str) -> list:
-    """Env vars /login asks for, in order: the provider's own, then the optional extras."""
-    own = list(PROVIDERS.get(provider, {}).get("login", {}))
-    return own + [k for k in LOGIN_OPTIONAL if k not in own] if own else []
+def login_sequence(pid: str) -> list:
+    """Env vars /login asks for, in order, for a provider or a service."""
+    return list((PROVIDERS.get(pid) or SERVICES.get(pid) or {}).get("login", {}))
 
 
 def login_prompt(key: str) -> str:
-    for p in PROVIDERS.values():
+    for p in (*PROVIDERS.values(), *SERVICES.values()):
         if key in p.get("login", {}):
             return p["login"][key]
-    return LOGIN_OPTIONAL.get(key, key)
+    return key
 
 
 def models_for(provider: str, current_model: str | None) -> list:

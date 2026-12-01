@@ -1,11 +1,11 @@
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, unquote_plus, urljoin, urlparse
 from micro_cc.browser._md_convert import (
     FileConversionException,
     MarkdownConverter,
     UnsupportedFormatException,
 )
-from serpapi import GoogleSearch
+from bs4 import BeautifulSoup
 from micro_cc.browser._cookies import COOKIES
 import pathvalidate
 import requests
@@ -25,7 +25,6 @@ class SimpleTextBrowser:
         start_page: Optional[str] = None,
         viewport_size: Optional[int] = 1024 * 8,
         downloads_folder: Optional[Union[str, None]] = None,
-        serpapi_key: Optional[Union[str, None]] = None,
         request_kwargs: Optional[Union[Dict[str, Any], None]] = None,
         project_dir: Optional[str] = None,
     ):
@@ -37,7 +36,6 @@ class SimpleTextBrowser:
         self.viewport_current_page = 0
         self.viewport_pages: List[Tuple[int, int]] = list()
         self.set_address(self.start_page)
-        self.serpapi_key = serpapi_key
         self.request_kwargs = request_kwargs
         self.request_kwargs["cookies"] = COOKIES
         self._mdconvert = MarkdownConverter()
@@ -60,7 +58,7 @@ class SimpleTextBrowser:
         if uri_or_path == "about:blank":
             self._set_page_content("")
         elif uri_or_path.startswith("google:"):
-            self._serpapi_search(
+            self._search(
                 uri_or_path[len("google:") :].strip(), filter_year=filter_year
             )
         else:
@@ -210,30 +208,72 @@ class SimpleTextBrowser:
             self.viewport_pages.append((start_idx, end_idx))
             start_idx = end_idx
 
-    def _serpapi_search(self, query: str, filter_year: Optional[int] = None) -> None:
-        if self.serpapi_key is None:
-            raise ValueError("Missing SerpAPI key.")
-
-        params = {
-            "engine": "google",
-            "q": query,
-            "api_key": self.serpapi_key,
-        }
-        if filter_year is not None:
-            params["tbs"] = (
-                f"cdr:1,cd_min:01/01/{filter_year},cd_max:12/31/{filter_year}"
-            )
-
-        search = GoogleSearch(params)
-        results = search.get_dict()
+    def _search(self, query: str, filter_year: Optional[int] = None) -> None:
+        """SerpAPI if SERPAPI_KEY is set, else keyless Yahoo (Bing-powered) results page."""
         self.page_title = f"{query} - Search"
-        if "organic_results" not in results.keys():
-            raise Exception(
-                f"No results found for query: '{query}'. Use a less specific query."
-            )
-        if len(results["organic_results"]) == 0:
+        results: List[Dict[str, str]] = []  # title, link, snippet, date, source
+
+        serpapi_key = os.getenv("SERPAPI_KEY")  # read per call so /login takes effect immediately
+        if serpapi_key:
+            from serpapi import GoogleSearch
+
+            params = {"engine": "google", "q": query, "api_key": serpapi_key}
+            if filter_year is not None:
+                params["tbs"] = (
+                    f"cdr:1,cd_min:01/01/{filter_year},cd_max:12/31/{filter_year}"
+                )
+            for r in GoogleSearch(params).get_dict().get("organic_results", []):
+                results.append(
+                    {
+                        "title": r["title"],
+                        "link": r["link"],
+                        "snippet": r.get("snippet", ""),
+                        "date": r.get("date", ""),
+                        "source": r.get("source", ""),
+                    }
+                )
+        else:
+            # Keyless fallback: Yahoo's results page (Bing-powered); it 500s transiently, so retry.
+            kwargs = (self.request_kwargs or {}).copy()
+            kwargs.pop("cookies", None)  # site cookies don't belong on search requests
+            kwargs["headers"] = {**kwargs.get("headers", {}), "Accept-Language": "en-US,en;q=0.9"}
+            soup, status = None, None
+            for attempt in range(3):
+                res = requests.get("https://search.yahoo.com/search", params={"p": query}, **kwargs)
+                status = res.status_code
+                if status == 200:
+                    soup = BeautifulSoup(res.text, "html.parser")
+                    if soup.select("div.relsrch"):
+                        break
+                time.sleep(1 + attempt)
+            if soup is None:
+                raise Exception(
+                    f"Web search unavailable (HTTP {status}). Retry later, or set a SERPAPI_KEY via /login -> Web search."
+                )
+            for d in soup.select("div.relsrch"):
+                a = d.select_one("div[class*=Title] a")
+                if a is None:
+                    continue
+                link = a["href"]
+                if "/RU=" in link:  # Yahoo wraps links: .../RU=<url-encoded target>/RK=...
+                    link = unquote_plus(link.split("/RU=", 1)[1].split("/RK=", 1)[0].split("/RS=", 1)[0])
+                h = d.select_one("div[class*=Title] h3")
+                p = d.select_one("div[class*=Text]")
+                results.append(
+                    {
+                        "title": (h or a).get_text(" ", strip=True),
+                        "link": link,
+                        "snippet": p.get_text(" ", strip=True) if p else "",
+                        "date": "",
+                        "source": "",
+                    }
+                )
+
+        if not results:
             year_filter_message = (
-                f" with filter year={filter_year}" if filter_year is not None else ""
+                f" with filter year={filter_year}"
+                if filter_year is not None and serpapi_key
+                else ""
             )
             self._set_page_content(
                 f"No results found for '{query}'{year_filter_message}. Try with a more general query, or remove the year filter."
@@ -246,36 +286,19 @@ class SimpleTextBrowser:
                     return f"You previously visited this page {round(time.time() - self.history[i][1])} seconds ago.\n"
             return ""
 
-        web_snippets: List[str] = list()
-        idx = 0
-        if "organic_results" in results:
-            for page in results["organic_results"]:
-                idx += 1
-                date_published = ""
-                if "date" in page:
-                    date_published = "\nDate published: " + page["date"]
+        web_snippets: List[str] = []
+        for idx, r in enumerate(results, 1):
+            date = f"\nDate published: {r['date']}" if r["date"] else ""
+            source = f"\nSource: {r['source']}" if r["source"] else ""
+            snippet = f"\n{r['snippet']}" if r["snippet"] else ""
+            web_snippets.append(
+                f"{idx}. [{r['title']}]({r['link']}){date}{source}\n{_prev_visit(r['link'])}{snippet}"
+            )
 
-                source = ""
-                if "source" in page:
-                    source = "\nSource: " + page["source"]
-
-                snippet = ""
-                if "snippet" in page:
-                    snippet = "\n" + page["snippet"]
-
-                redacted_version = f"{idx}. [{page['title']}]({page['link']}){date_published}{source}\n{_prev_visit(page['link'])}{snippet}"
-
-                redacted_version = redacted_version.replace(
-                    "Your browser can't play this video.", ""
-                )
-                web_snippets.append(redacted_version)
-
-        content = (
-            f"A Google search for '{query}' found {len(web_snippets)} results:\n\n## Web Results\n"
+        self._set_page_content(
+            f"A web search for '{query}' found {len(web_snippets)} results:\n\n## Web Results\n"
             + "\n\n".join(web_snippets)
         )
-
-        self._set_page_content(content)
 
     def _fetch_page(self, url: str) -> None:
         download_path = ""

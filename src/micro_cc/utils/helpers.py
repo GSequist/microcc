@@ -11,26 +11,39 @@ load_dotenv(os.path.expanduser("~/.micro-cc/.env"))
 load_dotenv()
 
 
-def apply_login(values: dict, provider: str):
-    """Recreate ~/.micro-cc/.env with `provider`'s keys and pin it as the active provider."""
-    from micro_cc.models.providers import PROVIDER_ENV, routing_env_keys
-    for key in routing_env_keys():
+def write_env(values: dict, drop: list = ()):
+    """Upsert `values` into ~/.micro-cc/.env and os.environ; lines for `drop` keys are removed, others kept."""
+    for key in drop:
         os.environ.pop(key, None)  # clear this session's env, not just the file
-    values = {**values, PROVIDER_ENV: provider}
     os.environ.update(values)
 
-    # Owner-only from the first byte, swapped in atomically so no reader sees a half-written file.
     env_path = os.path.expanduser("~/.micro-cc/.env")
+    kept = []
+    if os.path.isfile(env_path):
+        for line in open(env_path).read().splitlines():
+            name = line.removeprefix("export ").split("=", 1)[0].strip()
+            if name not in values and name not in drop:
+                kept.append(line)
+
+    # Owner-only from the first byte, swapped in atomically so no reader sees a half-written file.
     tmp = f"{env_path}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w") as f:
+            for line in kept:
+                f.write(f"{line}\n")
             for k, v in values.items():
                 f.write(f"{k}={v}\n")
         os.replace(tmp, env_path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def apply_login(values: dict, provider: str):
+    """Write `provider`'s keys, clear the other providers' keys, and pin it as the active provider."""
+    from micro_cc.models.providers import PROVIDER_ENV, routing_env_keys
+    write_env({**values, PROVIDER_ENV: provider}, drop=routing_env_keys())
 
 
 def apply_project_keys(project_dir: str, values: dict):

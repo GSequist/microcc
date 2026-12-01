@@ -29,7 +29,6 @@ class BrowserManager:
                 start_page="about:blank",
                 viewport_size=1024 * 8,
                 downloads_folder=os.path.join(WORK_FOLDER, project_dir),
-                serpapi_key=os.getenv("SERPAPI_KEY"),
                 request_kwargs=default_request_kwargs,
                 project_dir=project_dir,
             )

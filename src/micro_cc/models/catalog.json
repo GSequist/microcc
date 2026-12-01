@@ -2,8 +2,13 @@
   "schema": 2,
   "default_model": "sonnet-5.5",
   "routing": ["ollama", "ollama-cloud", "claude-code", "anthropic", "foundry", "litellm", "openrouter", "openai", "bedrock", "vertex", "azure", "groq", "deepseek", "xai", "together", "fireworks"],
-  "login_optional": {
-    "SERPAPI_KEY": "SERPAPI_KEY — optional, Enter to skip"
+  "services": {
+    "web_search": {
+      "name": "Web search (SerpAPI)",
+      "login": {
+        "SERPAPI_KEY": "Paste SERPAPI_KEY (serpapi.com) — Google results for web search"
+      }
+    }
   },
   "providers": {
     "anthropic": {

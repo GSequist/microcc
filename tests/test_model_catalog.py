@@ -50,6 +50,19 @@ class CatalogCase(unittest.TestCase):
 
 
 class TestMerge(CatalogCase):
+    def test_services_merge_and_clash(self):
+        self.assertEqual(list(self.build()["services"]["web_search"]["login"]), ["SERPAPI_KEY"])
+        self.remote({"schema": 2, "services": {
+            "brave": {"name": "Brave", "login": {"BRAVE_KEY": "Paste BRAVE_KEY"}},
+            "anthropic": {"name": "clash", "login": {"X": "x"}},
+            "empty": {"name": "no login"},
+        }})
+        c = self.build()
+        self.assertEqual(c["services"]["brave"]["login"], {"BRAVE_KEY": "Paste BRAVE_KEY"})
+        self.assertNotIn("anthropic", c["services"])
+        self.assertNotIn("empty", c["services"])
+        self.assertEqual(len(c["status"]["skipped"]), 2)
+
     def test_builtin_only(self):
         c = self.build()
         self.assertEqual(c["options"], catalog._BUILTIN_OPTIONS)
@@ -354,9 +367,14 @@ class TestShippedFiles(unittest.TestCase):
         self.assertIn("gpt-6-sol", catalog.models_for("litellm", None))
 
     def test_login_sequence(self):
-        self.assertEqual(catalog.login_sequence("foundry"), ["FOUNDRY_BASE_URL", "FOUNDRY_API_KEY", "SERPAPI_KEY"])
-        self.assertEqual(catalog.login_sequence("claude-code"), [])
-        self.assertTrue(catalog.login_prompt("OLLAMA_NUM_CTX").startswith("Context window"))
+        with mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp()}):  # packaged catalog only, not the user's cache
+            c = catalog.build_catalog()
+        with mock.patch.object(catalog, "PROVIDERS", c["providers"]), mock.patch.object(catalog, "SERVICES", c["services"]):
+            self.assertEqual(catalog.login_sequence("foundry"), ["FOUNDRY_BASE_URL", "FOUNDRY_API_KEY"])
+            self.assertEqual(catalog.login_sequence("claude-code"), [])
+            self.assertEqual(catalog.login_sequence("web_search"), ["SERPAPI_KEY"])
+            self.assertTrue(catalog.login_prompt("SERPAPI_KEY").startswith("Paste SERPAPI_KEY"))
+            self.assertTrue(catalog.login_prompt("OLLAMA_NUM_CTX").startswith("Context window"))
 
 
 class TestRouting(unittest.TestCase):
@@ -406,6 +424,25 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(providers.active_provider(), "litellm")
         self.assertIn("MICROCC_PROVIDER=litellm", read(os.path.join(home, ".micro-cc", ".env")))
 
+    def test_apply_login_keeps_service_keys_in_file(self):
+        from micro_cc.utils import helpers
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".micro-cc"))
+        self.env(HOME=home)
+        env_file = os.path.join(home, ".micro-cc", ".env")
+        helpers.write_env({"SERPAPI_KEY": "s"})
+        helpers.apply_login({"LITELLM_BASE_URL": "u", "LITELLM_API_KEY": "k"}, "litellm")
+        helpers.apply_login({"ANTHROPIC_API_KEY": "a"}, "anthropic")
+        text = read(env_file)
+        self.assertIn("SERPAPI_KEY=s", text)
+        self.assertIn("ANTHROPIC_API_KEY=a", text)
+        self.assertNotIn("LITELLM", text)
+        self.assertEqual(text.count("MICROCC_PROVIDER="), 1)
+        helpers.write_env({"SERPAPI_KEY": "t"})
+        self.assertIn("SERPAPI_KEY=t", read(env_file))
+        self.assertNotIn("SERPAPI_KEY=s", read(env_file))
+        self.assertIn("MICROCC_PROVIDER=anthropic", read(env_file))
+
     def test_budgets(self):
         self.env(OLLAMA_NUM_CTX="16384", OLLAMA_MAX_OUTPUT="2048", MICRO_CC_TRIM_BUDGET="")
         self.assertEqual(catalog.effective_trim_budget("x", "ollama"), 16384 - 2048 - catalog.OLLAMA_PROMPT_RESERVE)
@@ -431,7 +468,7 @@ class TestEnvProtection(unittest.TestCase):
         os.chmod(path, 0o644)
         helpers.apply_login({"GROQ_API_KEY": "g"}, "groq")
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        self.assertEqual(read(path), "GROQ_API_KEY=g\nMICROCC_PROVIDER=groq\n")
+        self.assertEqual(read(path), "OLD=1\nGROQ_API_KEY=g\nMICROCC_PROVIDER=groq\n")  # unrelated lines survive
         self.assertEqual([f for f in os.listdir(os.path.dirname(path)) if f.endswith(".tmp")], [])
 
     def test_existing_env_file_tightened(self):

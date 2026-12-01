@@ -12,11 +12,15 @@ from micro_cc.utils.helpers import (
     apply_project_keys,
     check_ollama,
     check_openrouter,
+    write_env,
 )
 
 
 def on_login_picked(app, item: PanelItem) -> None:
     provider = item.value
+    if provider in model_catalog.SERVICES:
+        _start_login(app, provider)  # non-LLM service: keys only, no provider pin
+        return
     variants = [pid for pid, p in model_catalog.PROVIDERS.items() if p.get("variant_of") == provider]
     if variants:
         # e.g. Ollama → Local daemon / Ollama Cloud; picking from the sub-panel lands back here.
@@ -144,7 +148,18 @@ def handle_login_input(app, query: str) -> None:
         return
 
     provider = app._login_provider
-    apply_login({k: v for k, v in app._login_values.items() if v}, provider)  # drop blanks (skipped SERPAPI)
+    values = {k: v for k, v in app._login_values.items() if v}  # drop blanks
+    if provider in model_catalog.SERVICES:
+        write_env(values)
+        app._flash_status(f"{model_catalog.SERVICES[provider]['name']} saved" if values else "nothing entered")
+        app._login_stage = None
+        app._login_provider = None
+        app._login_values = {}
+        app._input_mode = "idle"
+        app.prompt.placeholder = ""
+        app._refresh_status()
+        return
+    apply_login(values, provider)
     model_env = model_catalog.PROVIDERS[provider].get("model_env")
     if model_env:
         # Free-text provider (Ollama, OpenRouter): the model is whatever was typed at login.

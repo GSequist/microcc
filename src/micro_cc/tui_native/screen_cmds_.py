@@ -165,6 +165,7 @@ async def cmd_login(app):
     app._input_mode = "login"
     # Variants (Ollama Cloud) are offered in a sub-panel once their parent is picked.
     items = [PanelItem(pid, p["name"]) for pid, p in model_catalog.PROVIDERS.items() if not p.get("variant_of")]
+    items += [PanelItem(sid, sv["name"], "optional tool key") for sid, sv in model_catalog.SERVICES.items()]
     app._option_panel.open(items, on_select=lambda it: login_ui_.on_login_picked(app, it))
 
 
