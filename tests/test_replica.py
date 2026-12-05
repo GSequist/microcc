@@ -432,7 +432,9 @@ class ProviderSwitchTests(ReplicaCase):
         reply = Response(content=[ContentBlock(type="thinking", **reply_reasoning), ContentBlock(type="text", text="Wien is 21c.")],
                          usage={"input": 10, "output": 1})
         msgs = []
-        with patch("micro_cc.claude_loop_.thinking_origin", lambda *a: origin):
+        # The test replays SYS + msgs, so the loop must have sent (and stamped against) SYS as its system prompt.
+        with patch("micro_cc.claude_loop_.thinking_origin", lambda *a: origin), \
+             patch("micro_cc.claude_loop_.system_prompt_text_.render", lambda *a: SYS):
             await self.run_loop(Scripted(tool_turn, reply), msgs, query="weather in Wien?")
         self.assertLevel()
         self.wipe_local()
@@ -462,7 +464,7 @@ class ProviderSwitchTests(ReplicaCase):
         calls = [c["id"] for m in chat if m.get("tool_calls") for c in m["tool_calls"]]
         self.assertEqual(calls, [m["tool_call_id"] for m in chat if m["role"] == "tool"])
         # Back on the same OpenAI origin: its reasoning items replay with their ids and encrypted content.
-        _, items = openai_responses.to_responses(drop_foreign_thinking(msgs, origin), replay_reasoning=True)
+        _, items = openai_responses.to_responses(drop_foreign_thinking(SYS + msgs, origin), replay_reasoning=True)
         self.assertEqual([(i["id"], i["encrypted_content"]) for i in items if i.get("type") == "reasoning"],
                          [("rs_1", "enc-1"), ("rs_2", "enc-2")])
 

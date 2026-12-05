@@ -1,7 +1,7 @@
 {"role": "user", "ts": "<ts>", "content": "\nweather in Wien?\n\n        ", "_system_head": "<system sections>"}
-{"role": "assistant", "ts": "<ts>", "content": [{"type": "thinking", "thinking": "check the weather first", "signature": "sig-1", "id": "", "origin": "anthropic"}, {"type": "text", "text": "Checking both."}, {"type": "tool_use", "id": "t1", "name": "use_tool_", "input": {"name": "get_weather", "args": {"city": "Wien"}}}, {"type": "tool_use", "id": "t2", "name": "no_such_tool", "input": {"x": 1}}]}
+{"role": "assistant", "ts": "<ts>", "content": [{"type": "thinking", "thinking": "check the weather first", "signature": "sig-1", "id": "", "origin": "anthropic", "prefix": "<prefix>", "prev": ""}, {"type": "text", "text": "Checking both."}, {"type": "tool_use", "id": "t1", "name": "use_tool_", "input": {"name": "get_weather", "args": {"city": "Wien"}}}, {"type": "tool_use", "id": "t2", "name": "no_such_tool", "input": {"x": 1}}]}
 {"role": "user", "ts": "<ts>", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Wien 21c"}, {"type": "tool_result", "tool_use_id": "t2", "content": "Error: tool 'no_such_tool' does not exist. Use search_tools to discover available tools, add it, then call it via use_tool_.", "is_error": true}]}
-{"role": "assistant", "ts": "<ts>", "content": "Wien is 21c.", "_thinking": [{"type": "thinking", "thinking": "answer now", "signature": "sig-2", "id": "", "origin": "anthropic"}]}
+{"role": "assistant", "ts": "<ts>", "content": "Wien is 21c.", "_thinking": [{"type": "thinking", "thinking": "answer now", "signature": "sig-2", "id": "", "origin": "anthropic", "prefix": "<prefix>", "prev": "6244580a346acf5d"}]}
 
 so for tools the shape is:
 row 1  assistant: [thinking, text, tool_use t1, tool_use t2]

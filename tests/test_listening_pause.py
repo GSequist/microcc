@@ -46,6 +46,32 @@ class ListeningPause(LoopCase):
         self.assertFalse(any(e["type"] == "listening" for e in events))
 
 
+class Booking(unittest.TestCase):
+    """A mid-turn draft books one hold even if the user stopped typing before the loop reached a step."""
+
+    def app(self, text="draft", booked=True, last_key=0.0, hold_at=0.0):
+        from types import SimpleNamespace
+        from micro_cc.start_live_tui_ import MicroTui
+        return SimpleNamespace(_input_mode="query_active", _subagent_viewing_target=None, _user_sent_mid_turn=False,
+                               prompt=SimpleNamespace(text=text), _listen_booked=booked, _time_last_key_typed=last_key,
+                               _listen_hold_at=hold_at, _LISTEN_IDLE_S=MicroTui._LISTEN_IDLE_S)
+
+    def state(self, app):
+        from micro_cc.start_live_tui_ import MicroTui
+        return MicroTui._user_is_typing(app)
+
+    def test_stale_booked_draft_still_holds(self):
+        self.assertEqual(self.state(self.app()), "typing")
+
+    def test_hold_grants_grace_then_releases(self):
+        import time
+        self.assertEqual(self.state(self.app(hold_at=time.monotonic())), "typing")
+        self.assertEqual(self.state(self.app(hold_at=time.monotonic() - 10)), "")
+
+    def test_empty_draft_never_holds(self):
+        self.assertEqual(self.state(self.app(text="  ")), "")
+
+
 async def _no_sleep(_):
     return None
 

@@ -1,6 +1,6 @@
 ---
 name: customizing-micro-cc
-description: Read before changing micro-cc itself (look of the TUI, slash commands, keys, glyphs, status line, models, or harness source). Says where each change must go so it survives updates.
+description: Read before changing micro-cc itself (look of the TUI, slash commands, keys, glyphs, status line, models, tools, or harness source). Says where each change must go so it survives updates.
 ---
 
 # Changing micro-cc
@@ -19,6 +19,7 @@ Rule: put the change in a mod or a config file below. Edit core only when nothin
 | Colors | `theme.json` (or `/theme`) |
 | Add or tweak a model | `models.json` |
 | Skill | `skills/<name>/SKILL.md` |
+| A new tool for the model: an API, database, script | `tools/<name>.py` (read the `custom-tools` skill) |
 | A rule on tool calls: block, approve, rewrite args, audit | a hook in `hooks/<name>.py` (read the `tool-hooks` skill) |
 
 ## Mods

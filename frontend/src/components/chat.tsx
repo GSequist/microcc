@@ -9,7 +9,7 @@ import { StatusFlash } from './status-flash';
 import { toast } from './toast';
 import { ChatHeader } from './chat-header';
 import { CommandModal, type ModalKind } from './command-modal';
-import { QuestionPanel, type PendingQuestion } from './question-panel';
+import { QuestionPanel, type Answer, type PendingQuestion } from './question-panel';
 import { useSession } from '../contexts/SessionContext';
 import { useIncoming } from '../hooks/use-incoming';
 import { useSubagents } from '../hooks/use-subagents';
@@ -223,7 +223,7 @@ export function Chat() {
   // sendAutomaticallyWhen, which re-POSTs /api/chat and resumes the parked
   // generator — by which point the answers are already in place server-side.
   const handleAnswer = useCallback(
-    async (answers: Record<string, string | string[]>) => {
+    async (answers: Record<string, Answer>) => {
       const pending = question;
       setQuestion(null);
       if (!pending) return;

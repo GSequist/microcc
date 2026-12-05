@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.145": [
+        "Your own tools: drop a Python file in ~/.micro-cc/tools/ and each function in it becomes a tool the model can add and call, edits apply live",
+    ],
     "0.2.144": [
         "Web search works without a key now: results come keyless, and /login -> Web search adds a SerpAPI key for Google results",
         "Logging into a provider no longer wipes other keys saved in ~/.micro-cc/.env",

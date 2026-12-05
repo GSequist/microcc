@@ -22,7 +22,7 @@ def fit(app, items: list, title: str = "") -> tuple[int, int, int | None]:
         + PANEL_CHROME
     )
     num_items = max(1, len(items))
-    free = max(1, height - reserved)
+    free = max(1, height - reserved - max((len(it.preview) for it in items), default=0))
     title_lines = sum(len(option_panel_._wrap_text(p, max(1, width - 2))) for p in title.split("\n")) if title else 0
     title_cap = min(title_lines, max(MIN_TITLE_LINES, free - num_items)) if title_lines else None
     budget = max(1, free - (title_cap or 0))

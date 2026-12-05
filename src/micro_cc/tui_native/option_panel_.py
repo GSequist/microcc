@@ -21,6 +21,7 @@ class PanelItem:
     description: str = ""
     choices: list = field(default_factory=list)  # ←/→ cycles; empty = no toggle
     choice: int = 0
+    preview: list[str] = field(default_factory=list)  # canvas drawn as ANSI lines, shown under the list while selected
 
     @property
     def chosen(self):
@@ -90,6 +91,7 @@ class OptionPanel:
         self._show, self._hide = show, hide  # injected by the host: where the panel lives
         self.is_open = False
         self.multi = False
+        self.rank = False
         self.title = ""
         self.checked: set[str] = set()
         self.on_select = None            # single: (PanelItem); multi: (list[PanelItem])
@@ -107,10 +109,11 @@ class OptionPanel:
         self._hit_rows: list[tuple[int, int, int]] = []  # (first_row, last_row, item index)
 
     # --- lifecycle -----------------------------------------------------
-    def open(self, items, on_select, on_cancel=None, title="", multi=False, selected=None, checked=None) -> None:
+    def open(self, items, on_select, on_cancel=None, title="", multi=False, selected=None, checked=None, rank=False) -> None:
         self.set_items(items)
         self.on_select, self.on_cancel = on_select, on_cancel
         self.title, self.multi, self.checked = title, multi, set(checked or ())
+        self.rank = rank
         if selected is not None:
             self.set_selected_value(selected)
         self.is_open = True
@@ -124,6 +127,8 @@ class OptionPanel:
     def confirm(self) -> None:
         if self.multi:
             result = [it for it in self._all_items if it.value in self.checked]
+        elif self.rank:
+            result = list(self.items)  # the user's order
         else:
             result = self.get_selected_item()
             if result is None:
@@ -216,6 +221,12 @@ class OptionPanel:
             self.confirm()
         elif key == "escape":
             self.cancel()
+        elif self.rank and key in ("shift+up", "shift+down"):
+            i = self.selected_index
+            j = i - 1 if key == "shift+up" else i + 1
+            if 0 <= j < len(self.items):
+                self.items[i], self.items[j] = self.items[j], self.items[i]
+                self.selected_index = j
         else:
             return False
         return True
@@ -250,9 +261,16 @@ class OptionPanel:
             item_lines = self._render_item(self.items[i], i == self.selected_index, width, primary_width, theme)
             self._hit_rows.append((len(lines), len(lines) + len(item_lines) - 1, i))
             lines.extend(item_lines)
+
+        tallest = max(len(it.preview) for it in self.items)
+        if tallest:  # the cursor item's canvas, padded to the tallest so the panel doesn't jump
+            sel = self.get_selected_item()
+            lines.extend(sel.preview + [""] * (tallest - len(sel.preview)))
         hints = ["up/down move", "enter select", "esc cancel"]
         if self.multi:
             hints.insert(1, "space toggle")
+        if self.rank:
+            hints.insert(1, "shift+up/down reorder")
         if any(it.choices for it in self.items):
             hints.insert(1, "left/right change")
         if start > 0 or end < len(self.items):

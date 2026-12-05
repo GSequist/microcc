@@ -227,6 +227,8 @@ class MicroTui():
         self.prompt.on_change = self._on_prompt_changed
         self._time_last_key_typed = 0.0
         self._user_sent_mid_turn = False
+        self._listen_booked = False  # a mid-turn draft books one hold at the loop's next step
+        self._listen_hold_at = 0.0   # when the loop's current hold began; 0 = not holding
         self.message_list = VStack()
         self.messages_scroll = ScrollView(self.message_list, follow="end", primary=True)
         # Separate VStack so the subagent view doesn't share content with message_list.
@@ -254,6 +256,7 @@ class MicroTui():
         # Live filter for / and @: always mounted, never takes focus.
         self._live_panel = OptionPanel(show=lambda _p: self.request_render(), hide=self.request_render)
         self.bottom_bar.add(self._live_panel)
+        self.bottom_bar.add(self.ask_question_text)  # the question, right above the answer box
         self.bottom_bar.add(self.top_rule)
         self.bottom_bar.add(self.prompt)
         self.bottom_bar.add(self.bottom_rule)
@@ -818,6 +821,8 @@ class MicroTui():
                 self._working_timer.cancel()
                 self._working_timer = None
             self._pending_tool = None
+            self._listen_booked, self._listen_hold_at = False, 0.0
+            self.top_rule.color = self.bottom_rule.color = self.top_rule.label = ""
             self.working.update("")
             self.request_render()
 
@@ -842,6 +847,11 @@ class MicroTui():
             label = f"Preparing {self._pending_tool}"
         else:
             label = (active.get("activeForm") or active.get("content")) if active else "Working"
+        # Rules light the moment a mid-turn draft books a hold, not only while the loop waits.
+        listening = self._user_is_typing() == "typing"
+        self.top_rule.color = self.bottom_rule.color = theme_store_.get("accent") if listening else ""
+        self.top_rule.label = ("" if not listening else " listening · finish typing, I'll wait " if self._listen_hold_at
+                               else " heard you · finishing this step, then I'll listen ")
         self._spin_i += 1
         self.working.update(shimmer(f"{label}…", self._spin_i, theme_store_.get("banner_dim"), theme_store_.get("fg")))
         self.request_render()
@@ -914,13 +924,18 @@ class MicroTui():
             return ""
         if self._user_sent_mid_turn:
             return "sent"
-        if self.prompt.text.strip() and time.monotonic() - self._time_last_key_typed < self._LISTEN_IDLE_S:
+        if not self.prompt.text.strip():
+            return ""
+        if self._listen_booked and not self._listen_hold_at:
+            return "typing"
+        if time.monotonic() - max(self._time_last_key_typed, self._listen_hold_at) < self._LISTEN_IDLE_S:
             return "typing"
         return ""
 
     def _on_prompt_changed(self, text: str) -> None:
         """Typing drives the live panel: slash commands first, then @file mentions."""
         self._time_last_key_typed = time.monotonic()
+        self._listen_booked = self._input_mode == "query_active" and bool(text.strip())
         if not (self._open_slash_panel(text) or self._open_at_panel()):
             self._live_panel.close()
 
@@ -1141,9 +1156,9 @@ class MicroTui():
             return
 
         if self._input_mode == "question_asked":
+            self.prompt.clear()  # before advance: the next stage may pre-fill the prompt (edit, a field default)
             if self._pending_input is not None and not self._pending_input.is_set():
                 question_ui_.advance(self, query)
-            self.prompt.clear()
             return
 
         if not query:
@@ -1285,6 +1300,7 @@ class MicroTui():
     async def do_query(self, query, encoded_image=None) -> None:
         self._set_busy(True)
         self._user_sent_mid_turn = False  # a message queued last turn starts this one: Claude reads it as the query
+        self._listen_booked, self._listen_hold_at = False, 0.0
         self._loop_msgs = load_msgs(self._project_dir)
         container = self.message_list
 

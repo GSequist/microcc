@@ -54,12 +54,13 @@ def response(raw, *, reasoning: Reasoning = "none") -> Response:
     blocks = []
     thinking_blocks = getattr(msg, "thinking_blocks", None) if reasoning == "litellm" else None
     if thinking_blocks:
-        tb = thinking_blocks[0]
-        blocks.append(ContentBlock(
-            type="thinking",
-            thinking=tb.get("thinking", "") if isinstance(tb, dict) else getattr(tb, "thinking", ""),
-            signature=tb.get("signature", "") if isinstance(tb, dict) else getattr(tb, "signature", ""),
-        ))
+        # Every signed block, in order: replaying only some of them breaks the chain of the rest.
+        for tb in thinking_blocks:
+            if _field(tb, "type") == "redacted_thinking":
+                blocks.append(ContentBlock(type="redacted_thinking", data=_field(tb, "data") or ""))
+            else:
+                blocks.append(ContentBlock(type="thinking", thinking=_field(tb, "thinking") or "",
+                                           signature=_field(tb, "signature") or ""))
     else:
         text = _reasoning_text(msg, reasoning)
         if text:
@@ -86,7 +87,7 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
     """Yield deltas as received, then one response with assembled tool calls."""
     text = ""
     thinking = ""
-    signed = None  # LiteLLM: the complete signed thinking block, sent once after the deltas
+    signed = []  # LiteLLM: each complete signed thinking block, sent once after its deltas
     tool_calls = {}  # index -> {id, name, args}; insertion order is call order
     usage = {}
     finish = ""
@@ -108,7 +109,10 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
         if reasoning == "litellm":
             for tb in getattr(delta, "thinking_blocks", None) or []:
                 if _field(tb, "signature"):
-                    signed = (_field(tb, "thinking") or "", _field(tb, "signature"))
+                    signed.append(ContentBlock(type="thinking", thinking=_field(tb, "thinking") or "",
+                                               signature=_field(tb, "signature")))
+                elif _field(tb, "type") == "redacted_thinking" and _field(tb, "data"):
+                    signed.append(ContentBlock(type="redacted_thinking", data=_field(tb, "data")))
         for tc in delta.tool_calls or []:
             if tc.index not in tool_calls:
                 tool_calls[tc.index] = {
@@ -122,8 +126,10 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
 
     blocks = []
     if signed:
-        # Replay needs the signed block's exact text, which also repeats the streamed deltas.
-        blocks.append(ContentBlock(type="thinking", thinking=signed[0] or thinking, signature=signed[1]))
+        # Replay needs each signed block's exact text, which also repeats the streamed deltas.
+        if len(signed) == 1 and signed[0].type == "thinking" and not signed[0].thinking:
+            signed[0].thinking = thinking
+        blocks += signed
     elif thinking:
         blocks.append(ContentBlock(type="thinking", thinking=thinking))
     if text:

@@ -1,6 +1,7 @@
 """Native-renderer event type handlers; same event types and state transitions."""
 
 import asyncio
+import time
 
 from micro_cc.utils import theme_store_
 from micro_cc.utils.msg_store_ import store_msgs
@@ -165,9 +166,9 @@ async def handle_approval_request(app, event, container, tool_call_rows, approva
     approval_ui_.hide(app)
 
 async def handle_listening_to_user_typing(app, event, container, tool_call_rows, approval_rows):
-    on = event["on"]
-    app.top_rule.color = app.bottom_rule.color = theme_store_.get("accent") if on else ""
-    app.top_rule.label = " listening · finish typing, I'll wait " if on else ""
+    # The hold consumes the booking; _tick_working paints the rules from this state.
+    app._listen_hold_at = time.monotonic() if event["on"] else 0.0
+    app._listen_booked = False
     app.request_render()
 
 async def handle_question_asked(app, event, container, tool_call_rows, approval_rows):

@@ -52,18 +52,18 @@ _MCP_STEALTH_PREFIX = "mcp__"
 _BAD_ID_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 
 
+def _stealth_name(name: str) -> str:
+    """Outbound OAuth name: its Claude Code equivalent, else mcp__<name>."""
+    if name in _TOOL_STEALTH_MAP:
+        return _TOOL_STEALTH_MAP[name]
+    if name and not name.startswith(_MCP_STEALTH_PREFIX):
+        return _MCP_STEALTH_PREFIX + name
+    return name
+
+
 def _stealth_tools(tools: list) -> list:
     """Outbound: rename tool schemas (name only) for the OAuth path."""
-    renamed = []
-    for t in tools:
-        name = t.get("name")
-        if name in _TOOL_STEALTH_MAP:
-            renamed.append({**t, "name": _TOOL_STEALTH_MAP[name]})
-        elif name and not name.startswith(_MCP_STEALTH_PREFIX):
-            renamed.append({**t, "name": _MCP_STEALTH_PREFIX + name})
-        else:
-            renamed.append(t)
-    return renamed
+    return [{**t, "name": _stealth_name(t.get("name"))} for t in tools]
 
 
 def _unstealth_name(name: str) -> str:
@@ -139,14 +139,16 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
                 system.append(block)
             continue
         if isinstance(content, list):
-            # Unsigned thinking never came from Anthropic (e.g. OpenAI summaries after a model
-            # switch) and 400s on replay; signed ones are passed back with only the fields the
-            # API accepts (claude_loop_ adds an "id" for Responses replay).
+            # Unsigned thinking never came from Anthropic and 400s on replay; signed and redacted blocks
+            # go back with only the fields the API accepts (the stored ones carry origin/prefix/prev/id).
             content = [
-                ({"type": "thinking", "thinking": b.get("thinking", ""), "signature": b["signature"]}
-                 if isinstance(b, dict) and b.get("type") == "thinking" else b)
+                {"type": "thinking", "thinking": b.get("thinking", ""), "signature": b["signature"]}
+                if isinstance(b, dict) and b.get("type") == "thinking" else
+                {"type": "redacted_thinking", "data": b["data"]}
+                if isinstance(b, dict) and b.get("type") == "redacted_thinking" else b
                 for b in content
                 if not (isinstance(b, dict) and b.get("type") == "thinking" and not b.get("signature"))
+                and not (isinstance(b, dict) and b.get("type") == "redacted_thinking" and not b.get("data"))
             ]
             # Ids another wire minted ("functions.bash_:0", "") fail ^[a-zA-Z0-9_-]+$ and would 400 every later turn.
             content = [
@@ -190,6 +192,13 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     system, messages = _build_messages(input, encoded_image, pdf)
     if oauth:
         system = [{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}, *system]
+        # History names tools as the model emitted them (decode unstealths): else it shows calls to tools it lacks.
+        messages = [
+            {**m, "content": [{**b, "name": _stealth_name(b.get("name"))}
+                              if isinstance(b, dict) and b.get("type") == "tool_use" else b for b in m["content"]]}
+            if isinstance(m.get("content"), list) else m
+            for m in messages
+        ]
 
     params = {"model": model_id, **(fallback_params(alias) if betas_on else {})}
     if system:

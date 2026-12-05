@@ -8,6 +8,7 @@ after that (dropped connection, 5xx, overloaded) re-sends the whole request and 
 
 import asyncio
 import os
+import re
 import sys
 
 BASE_SLEEP = 2
@@ -66,6 +67,18 @@ def is_transient(e: BaseException) -> bool:
     return type(e).__name__ in _TRANSIENT_NAMES
 
 
+class ThinkingRejected(Exception):
+    """A 400 naming replayed thinking (invalid signature, edited prefix, undecryptable reasoning): resending
+    the same body fails again, so model_call resends without the thinking instead."""
+
+
+_THINKING_400 = re.compile(r"thinking|signature|encrypted|reasoning", re.I)
+
+
+def is_thinking_rejection(e: BaseException) -> bool:
+    return getattr(e, "status_code", None) == 400 and bool(_THINKING_400.search(str(e)))
+
+
 async def _open(send, *, stream, decode, decode_stream, timeout, retries, label):
     """Run `send()` up to `retries` times with exponential backoff; None after the last failure."""
     for attempt in range(retries):
@@ -75,6 +88,8 @@ async def _open(send, *, stream, decode, decode_stream, timeout, retries, label)
                 return await prime_stream(decode_stream(raw), timeout)
             return decode(raw)
         except Exception as e:
+            if is_thinking_rejection(e):
+                raise ThinkingRejected(str(e)) from e
             print(f"\n[{label}]: {e}", file=sys.stderr, flush=True)  # stderr: stdout may be a JSON stream
             if attempt < retries - 1:
                 sleep_time = BASE_SLEEP * (2 ** attempt)

@@ -294,6 +294,20 @@ class GuiTests(unittest.TestCase):
         out = [e for e in ev2 if e["type"] == "tool-output-available"]
         self.assertIn("B", json.dumps(out[0]["output"]))
 
+    def test_question_kinds_reach_the_page_pre_rendered(self):
+        canvas = {"w": 20, "h": 4, "shapes": [{"type": "box", "x": 0, "y": 0, "w": 10, "h": 3, "text": "A", "color": 1}]}
+        base = {"header": "h", "options": [], "multiSelect": False}
+        q = [{**base, "question": "Pick", "header": "Pick", "options": [{"label": "A", "description": "a", "canvas": canvas}]},
+             {**base, "question": "Intake", "kind": "form", "fields": [{"label": "Client", "kind": "text"}, {"label": "Budget", "kind": "number"}]}]
+        ev = _events(self.chat("ask", [{"tool": "ask_user_question_tool_", "args": {"questions": q}}, {"text": "thanks"}]))
+        sent = [e for e in ev if e["type"] == "data-question"][0]["data"]["questions"]
+        opt = sent[0]["options"][0]
+        self.assertNotIn("canvas", opt)  # the spec stays server-side
+        self.assertIn("┌", "".join(r["text"] for r in opt["canvasLines"][0]))
+        self.assertTrue(any(r["color"] for r in opt["canvasLines"][0]))
+        self.assertEqual([x["header"] for x in sent[1:]], ["Client", "Budget"])  # the form arrives split per field
+        self.assertTrue(sent[2]["numeric"])
+
     def test_answer_without_question_is_rejected(self):
         self.assertFalse(self.client.post("/api/chat/answer", json={"answers": {}}).json()["ok"])
 

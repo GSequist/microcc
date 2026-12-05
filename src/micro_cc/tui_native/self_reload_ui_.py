@@ -47,7 +47,7 @@ def self_reload_hint(app) -> str:
     from micro_cc.utils import self_reload_
 
     n = len(app._reload_changed)
-    tail = "reloading…" if self_reload_.reload_requested() or app._restarting else "model decides when to reload"
+    tail = "reloading…" if self_reload_.reload_requested() or app._restarting else "hit /reload or ask model to reload"
     if n == 0:
         base = f"~ {tail}"
     elif n == 1:

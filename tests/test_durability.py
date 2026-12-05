@@ -36,12 +36,16 @@ def jsonl(project_dir: str) -> Path:
 
 
 def canonical(rows: list) -> list:
-    """Rows with the volatile parts (ts, the system sections on the first query) replaced by placeholders."""
+    """Rows with the volatile parts (ts, the system sections on the first query, thinking's prefix digest, which
+    covers the rendered system prompt) replaced by placeholders."""
     out = []
     for r in rows:
         r = {k: ("<ts>" if k == "ts" else v) for k, v in r.items()}
         if HEAD_KEY in r:
             r[HEAD_KEY] = "<system sections>"
+        for key in ("content", "_thinking"):
+            if isinstance(r.get(key), list):
+                r[key] = [{**b, "prefix": "<prefix>"} if isinstance(b, dict) and "prefix" in b else b for b in r[key]]
         out.append(r)
     return out
 

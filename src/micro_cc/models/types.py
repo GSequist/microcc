@@ -12,6 +12,8 @@ class ContentBlock:
     thinking: str = ""
     # Anthropic: thinking signature, checked on replay. Responses API: encrypted_content (opaque blob).
     signature: str = ""
+    # Anthropic redacted_thinking payload (opaque); replayed as-is like a signature.
+    data: str = ""
     name: str = ""
     input: dict = field(default_factory=dict)
     # tool_use call id; Responses API reasoning item id, needed to replay it ahead of its function_call.

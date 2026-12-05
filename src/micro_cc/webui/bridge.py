@@ -8,7 +8,11 @@ import json
 import time
 import uuid
 
+from rich.console import Console
+
 from micro_cc.cache import state_store
+from micro_cc.tools.ask_user_tool import expand_form_questions
+from micro_cc.utils import canvas_, theme_store_
 from micro_cc.utils.msg_store_ import load_checkpoint, store_msgs
 from micro_cc.utils.tool_safety_ import explain_gated, gate_risk
 from micro_cc.webui import live, session
@@ -184,6 +188,20 @@ async def stream(gen, msg_id, project_dir, notice=None):
                 yield c
 
             if kind == "question":
+                # Forms arrive as one question per field; an option's canvas is drawn here into styled runs (the page can't run canvas_).
+                palette = [theme_store_.get(t) for t in ("accent", "info", "ok", "warn", "paused", "running")]
+                console = Console(color_system="truecolor")
+                questions = []
+                for q in expand_form_questions(tool_input.get("questions", [])):
+                    opts = []
+                    for o in q.get("options", []):
+                        if "canvas" in o:
+                            lines = [[{"text": seg.text, "color": seg.style.color.get_truecolor().hex if seg.style and seg.style.color else None,
+                                       "bold": bool(seg.style and seg.style.bold), "dim": bool(seg.style and seg.style.dim)}
+                                      for seg in line.render(console)] for line in canvas_.draw(o["canvas"], 64, palette, theme_store_.get("bg"))]
+                            o = {**{k: v for k, v in o.items() if k != "canvas"}, "canvasLines": lines}
+                        opts.append(o)
+                    questions.append({**q, "options": opts})
                 # Questions ride as a data part; the approval-request below only arms the SDK resume.
                 yield sse({
                     "type": "data-question",
@@ -191,7 +209,7 @@ async def stream(gen, msg_id, project_dir, notice=None):
                     "data": {
                         "toolCallId": event["id"],
                         "approvalId": f"question-{event['id']}",
-                        "questions": tool_input.get("questions", []),
+                        "questions": questions,
                     },
                 })
 

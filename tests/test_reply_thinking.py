@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from micro_cc.models import ContentBlock, Response
-from micro_cc.models.client import drop_foreign_thinking
+from micro_cc.models.client import drop_foreign_thinking, stamp_thinking
 from micro_cc.utils.history_mount_ import history_mount_
 from micro_cc.utils.msg_normalize_ import normalize_message, reconstruct_message
 from micro_cc.webui.history import to_ui_messages
@@ -18,15 +18,16 @@ from test_use_tool_dispatcher import LoopCase, Scripted
 
 REPLY = "A is 5. B is 8."
 HISTORY = [{"role": "user", "content": "what are A and B?"}, {"role": "assistant", "content": REPLY}]
-THINK = {"type": "thinking", "thinking": "why B", "signature": "SIG", "id": "", "origin": "anthropic/m/h"}
+THINK = {"type": "thinking", "thinking": "why B", "signature": "SIG", "id": ""}
+stamp_thinking([THINK], HISTORY[:1], "anthropic/m/h")  # signed after the question, as the loop stamps it
 
 
 class ReplyThinkingTests(unittest.TestCase):
     def test_replays_only_to_its_origin(self):
         msg = {"role": "assistant", "content": REPLY, "_thinking": [THINK]}
-        same = drop_foreign_thinking([msg], "anthropic/m/h")[0]
+        same = drop_foreign_thinking([HISTORY[0], msg], "anthropic/m/h")[1]
         self.assertEqual(same, {"role": "assistant", "content": [THINK, {"type": "text", "text": REPLY}]})
-        other = drop_foreign_thinking([msg], "openai/x/h")[0]
+        other = drop_foreign_thinking([HISTORY[0], msg], "openai/x/h")[1]
         self.assertEqual(other, {"role": "assistant", "content": REPLY})
         self.assertIn("_thinking", msg)  # stored row untouched
 
@@ -101,7 +102,8 @@ class AnthropicFamilyTests(unittest.IsolatedAsyncioTestCase):
                         seen[current] = {k: params[k] for k in ("messages", "system", "thinking")}
 
         for current in ("anthropic", "foundry", "bedrock", "vertex"):
-            think = {"type": "thinking", "thinking": "why", "signature": "SIG", "id": "", "origin": client_mod._origin(current, "m", system)}
+            think = {"type": "thinking", "thinking": "why", "signature": "SIG", "id": ""}
+            stamp_thinking([think], system + [{"role": "user", "content": "q"}], client_mod._origin(current, "m", system))
             msgs = system + [
                 {"role": "user", "content": "q"},
                 {"role": "assistant", "content": REPLY, "_thinking": [think]},

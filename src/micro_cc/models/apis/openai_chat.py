@@ -48,15 +48,18 @@ def _assistant(content: list, dialect) -> dict:
                 "type": "function",
                 "function": {"name": block["name"], "arguments": json.dumps(block["input"])},
             })
-        elif block.get("type") == "thinking":
+        elif block.get("type") in ("thinking", "redacted_thinking"):
             thinking.append(block)
     m = {"role": "assistant", "content": "\n".join(text) if text else None}
     if calls:
         m["tool_calls"] = calls
-    if thinking and dialect == "litellm":
-        # LiteLLM requires signed thinking blocks resent on assistant messages.
+    signed = [b for b in thinking if b.get("signature") or b.get("data")]
+    if signed and dialect == "litellm":
+        # LiteLLM forwards these to Anthropic: every signed block, in order, byte-exact; unsigned ones would 400.
         m["thinking_blocks"] = [
-            {"type": "thinking", "thinking": b.get("thinking", ""), "signature": b.get("signature", "")} for b in thinking
+            {"type": "redacted_thinking", "data": b["data"]} if b.get("type") == "redacted_thinking" else
+            {"type": "thinking", "thinking": b.get("thinking", ""), "signature": b["signature"]}
+            for b in signed
         ]
     elif thinking and dialect == "openrouter" and thinking[-1].get("thinking"):
         # Best-effort replay in the same field OpenRouter returns it in; unsigned, so never load-bearing.

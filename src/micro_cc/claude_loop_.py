@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 from micro_cc.execute_tool import execute_tool_call
 from micro_cc.models import model_call
-from micro_cc.models.client import thinking_origin
+from micro_cc.models.client import THINKING_TYPES, stamp_thinking, thinking_origin
 from micro_cc.utils import system_prompt_
 from micro_cc.models.catalog import DEFAULT_MODEL, DEFAULT_TRIM_BUDGET
 from micro_cc.utils import settings_store_, system_prompt_text_, tool_hooks_
@@ -27,13 +27,12 @@ from micro_cc.tools.search_history_tool_ import search_history_
 from micro_cc.tools.skill_tools_ import read_skill, list_skills
 from micro_cc.tools.ask_user_tool import ask_user_question_tool_, validate_ask_questions
 from micro_cc.tools.search_tool_ import (
-    get_tool_func,
+    catalog,
     get_effective_mcp_catalog,
     find_tool_schema,
     parse_names,
     schema_text,
     MCP_RESOLVED,
-    TOOL_CATALOG,
 )
 from micro_cc.tools.mcp_client_ import resolve_mcp_tools, call_mcp_tool
 from micro_cc.tools.memory_review_ import review_memory
@@ -291,13 +290,14 @@ async def claude_loop(
             )
             _last_shown_manifest = current_manifest
 
-        status_msgs = []
         if status_sections:
-            status_msgs.append({
+            # Kept in the transcript, not sent once and dropped: thinking signed after it must find it there next call.
+            msgs.append({
                 "role": "user",
                 "content": "<system-reminder>\n" + "\n\n".join(status_sections) + "\n</system-reminder>",
                 "_ephemeral": True,
             })
+            store_msgs(project_dir, msgs)
 
         if checkpoint:
             trimmed_rest = token_cutter(
@@ -309,7 +309,7 @@ async def claude_loop(
         else:
             trimmed_rest = token_cutter(msgs, max_tokens)
         system_msgs = system_prompt_text_.render(system_prompt_.head(msgs, trimmed_rest), project_dir)
-        trimmed_loop_msgs = system_msgs + trimmed_rest + status_msgs  # Cache: system, memory, transcript, ephemeral
+        trimmed_loop_msgs = system_msgs + trimmed_rest  # Cache: system, memory, transcript
 
         record_prompt_segments(
             tool_schemas,
@@ -364,23 +364,24 @@ async def claude_loop(
                 yield {"type": "error", "message": "model call failed after retries"}
                 break
 
-            thinking_block = next(
-                (block for block in response.content if block.type == "thinking"), None
-            )
-            text_block = next(
-                (block for block in response.content if block.type == "text"), None
-            )
             tool_use_blocks = [
                 block for block in response.content if block.type == "tool_use"
             ]
-            stored_thinking = {
-                "type": "thinking",
-                "thinking": thinking_block.thinking,
-                "signature": thinking_block.signature,
-                # OpenAI Responses can't replay reasoning without the block id.
-                "id": thinking_block.id,
-                "origin": thinking_origin(model, provider, system_msgs),
-            } if thinking_block else None
+            # The reply as the model produced it: every block, in order, thinking byte-exact (replay checks all three).
+            reply_blocks = []
+            for block in response.content:
+                if block.type == "thinking":
+                    # id: OpenAI Responses can't replay reasoning without it.
+                    reply_blocks.append({"type": "thinking", "thinking": block.thinking,
+                                         "signature": block.signature, "id": getattr(block, "id", "") or ""})
+                elif block.type == "redacted_thinking":
+                    reply_blocks.append({"type": "redacted_thinking", "data": getattr(block, "data", "")})
+                elif block.type == "text" and block.text:
+                    reply_blocks.append({"type": "text", "text": block.text})
+                elif block.type == "tool_use":
+                    reply_blocks.append({"type": "tool_use", "id": block.id, "name": block.name, "input": block.input})
+            stamp_thinking(reply_blocks, trimmed_loop_msgs, thinking_origin(model, provider, trimmed_loop_msgs, tool_schemas))
+            texts = [b["text"] for b in reply_blocks if b["type"] == "text"]
 
             if tool_use_blocks:
                 # One record per call, in the order the model emitted them: every verdict on a call lives on it.
@@ -400,15 +401,7 @@ async def claude_loop(
                         "result": None,     # tool output (str, or a dict for images), a denial, or the user's answer
                     })
 
-                content_blocks = []
-                if stored_thinking:
-                    content_blocks.append(stored_thinking)
-                if text_block:
-                    content_blocks.append({"type": "text", "text": text_block.text})
-                for tb in tool_use_blocks:
-                    content_blocks.append(
-                        {"type": "tool_use", "id": tb.id, "name": tb.name, "input": tb.input}
-                    )
+                content_blocks = reply_blocks
                 # Write-ahead: the call is on disk before any tool runs; the finally below always answers it.
                 msgs.append({"role": "assistant", "content": content_blocks})
                 store_msgs(project_dir, msgs)
@@ -425,6 +418,7 @@ async def claude_loop(
 
                 # Verdicts before anything runs: each failed check answers its call with an error.
                 truncated = response.stop_reason == "max_tokens"
+                deferred = catalog()  # builtins + ~/.micro-cc/tools, reloaded when a file changes
                 for c in calls:
                     tb, inner, inner_args = c["tb"], c["name"], c["args"]
                     if tb.parse_error:
@@ -439,21 +433,21 @@ async def claude_loop(
                         c["error"] = f"Error: {reason}"
                         continue
 
-                    # Register on demand: a fresh process starts with empty mcp_routing.
-                    if inner not in tools and inner not in mcp_routing:
-                        if inner in TOOL_CATALOG:
-                            tools[inner] = get_tool_func(inner)
-                        else:
-                            for server in visible_loaded:
-                                if server in mcp_catalog and server not in resolved_mcp_names:
-                                    mcp_tools, routing, failures = await resolve_mcp_tools([mcp_catalog[server]], project_dir)
-                                    for failure in failures:
-                                        yield {"type": "error", "message": failure}
-                                    if not failures:
-                                        MCP_RESOLVED[server] = {"tools": mcp_tools, "routing": routing}
-                                        _register_mcp(server, routing)
-                                if inner in mcp_routing:
-                                    break
+                    # Register on demand: a fresh process starts with empty mcp_routing. Deferred tools are taken
+                    # fresh each call so an edited user tool applies at once; a core tool is never replaced.
+                    if inner in deferred and inner not in core_schemas:
+                        tools[inner] = deferred[inner]["func"]
+                    elif inner not in tools and inner not in mcp_routing:
+                        for server in visible_loaded:
+                            if server in mcp_catalog and server not in resolved_mcp_names:
+                                mcp_tools, routing, failures = await resolve_mcp_tools([mcp_catalog[server]], project_dir)
+                                for failure in failures:
+                                    yield {"type": "error", "message": failure}
+                                if not failures:
+                                    MCP_RESOLVED[server] = {"tools": mcp_tools, "routing": routing}
+                                    _register_mcp(server, routing)
+                            if inner in mcp_routing:
+                                break
 
                     if tb.name == DISPATCHER:  # a direct call has no schema contract to enforce
                         schema = core_schemas.get(inner) or find_tool_schema(inner)
@@ -556,8 +550,8 @@ async def claude_loop(
 
                     if inner_name == "search_tools" and inner_args.get("action") == "add":
                         for t_name in parse_names(inner_args.get("names")):
-                            if t_name in TOOL_CATALOG:
-                                tools.setdefault(t_name, get_tool_func(t_name))
+                            if t_name in deferred and t_name not in core_schemas:
+                                tools.setdefault(t_name, deferred[t_name]["func"])
                             elif t_name in MCP_RESOLVED and t_name not in resolved_mcp_names:
                                 _register_mcp(t_name, MCP_RESOLVED[t_name]["routing"])
 
@@ -641,17 +635,20 @@ async def claude_loop(
                 # The one safe point to splice plain user messages between tool rounds.
                 yield {"type": "turn_boundary"}
 
-            if not tool_use_blocks and text_block:
-                final = {"role": "assistant", "content": text_block.text}
-                if stored_thinking:
-                    # Text stays a string (finished-turn shape every reader expects); thinking rides beside it.
-                    final["_thinking"] = [stored_thinking]
+            if not tool_use_blocks and texts:
+                final = {"role": "assistant", "content": "\n\n".join(texts)}
+                thinking_kept = [b for b in reply_blocks if b["type"] in THINKING_TYPES]
+                if thinking_kept:
+                    # Text stays a string (finished-turn shape every reader expects); thinking rides beside it. If
+                    # text came between thinking blocks, the whole ordered reply rides there so it replays unchanged.
+                    simple = len(texts) == 1 and reply_blocks[-1]["type"] == "text"
+                    final["_thinking"] = thinking_kept if simple else reply_blocks
                 msgs.append(final)
                 store_msgs(project_dir, msgs)  # the loop owns durability; callers' later stores are no-ops
                 yield {"type": "final_text"}
                 break
 
-            if not tool_use_blocks and not text_block:
+            if not tool_use_blocks and not texts:
                 # 'refusal' is a normal response with zero content blocks: report it.
                 if response.stop_reason == "refusal":
                     category = getattr(response.stop_details, "category", None)

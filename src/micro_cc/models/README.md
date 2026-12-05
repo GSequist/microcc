@@ -43,6 +43,10 @@ claude_loop_ / summary / memory review / vision / image captions
 - **Credentials** live in `~/.micro-cc/.env` (0600, rewritten atomically by `/login`). Keys a
   child can reload from that file are hidden from the model's `bash_` shell.
 - **`adapters/`** decode SDK output per protocol. They have no SDK imports.
+- **Thinking replay**: every thinking block is stored byte-exact and stamped (`client.stamp_thinking`) with its
+  origin (provider, model, system, tools), a digest of the content before it and the block before it. Each call
+  sends only blocks whose stamp still holds (`drop_foreign_thinking`), the same check the APIs run on signatures;
+  a thinking 400 it did not predict resends once without thinking. Tests: `tests/test_thinking_replay.py`.
 - **`retry.py`** holds the shared retry loop and first-event stream priming. There is no
   retry after visible output.
 - **`schema.py`** turns Python functions into tool schemas.

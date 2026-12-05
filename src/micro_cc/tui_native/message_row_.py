@@ -249,12 +249,15 @@ class HRule:
         self._dim = dim
         self.color = ""   # "#rrggbb" while highlighted; "" = default
         self.label = ""   # text over the line's right end while highlighted
+        self.solid = False  # highlighted as one steady colour instead of the sweeping band
 
     def render(self, width: int) -> list[str]:
         line = self._char * max(0, width)
         if self.label and width > len(self.label) + 4:
             left = width - len(self.label) - 2  # right-aligned, two rule chars after it
             line = line[:left] + self.label + line[left + len(self.label):]
+        if self.color and self.solid:  # a question is waiting: one steady accent line
+            return [_hex_fg(self.color) + line + "\x1b[0m"]
         if self.color:  # listening: a bright band sweeps along the rule (redrawn by the busy-turn render loop)
             band = 8
             pos = int(time.monotonic() / 0.02) % (width + 2 * band) - band

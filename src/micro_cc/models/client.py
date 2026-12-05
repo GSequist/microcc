@@ -2,9 +2,12 @@
 
 import asyncio
 import hashlib
+import json
+import sys
 import weakref
 from importlib import import_module
 
+from micro_cc.models.retry import ThinkingRejected
 from micro_cc.models.types import Response, ResponseStream
 
 # Wire protocol -> module under models/apis. Only the selected SDK gets imported.
@@ -27,12 +30,16 @@ def cached_client(key: tuple, build):
     return per_loop[key]
 
 
-def _system_hash(msgs) -> str:
-    """Short hash of the system messages; signed thinking is rejected once the system prompt changes."""
+THINKING_TYPES = ("thinking", "redacted_thinking")
+
+
+def _system_hash(msgs, tools=None) -> str:
+    """Short hash of the system messages and tool schemas; signed thinking is rejected once either changes."""
     text = "\n".join(
         m["content"] for m in msgs
         if isinstance(m, dict) and m.get("role") == "system" and isinstance(m.get("content"), str)
     )
+    text += json.dumps(tools or [], sort_keys=True, default=str)
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -43,42 +50,113 @@ def _alias(model: str | None, provider: str) -> str:
     return catalog.usable_model(model, provider)[0] if model else providers.default_model(provider)
 
 
-def _origin(provider: str, model_id: str, msgs) -> str:
-    return f"{provider}/{model_id}/{_system_hash(msgs)}"
+def _origin(provider: str, model_id: str, msgs, tools=None) -> str:
+    return f"{provider}/{model_id}/{_system_hash(msgs, tools)}"
 
 
-def thinking_origin(model: str | None, provider: str | None, system_msgs: list) -> str:
-    """'provider/model_id/system_hash' stamped on thinking blocks; they replay only to the same origin."""
+def _canon(role: str, block) -> str:
+    """A block as the API's prefix check compares it: no thinking, no cache markers, text trimmed, images by digest."""
+    if isinstance(block, str):
+        block = {"type": "text", "text": block}
+    if not isinstance(block, dict) or block.get("type") in THINKING_TYPES:
+        return ""
+    btype = block.get("type")
+    if btype == "text":
+        text = (block.get("text") or "").strip()
+        return f"{role}|text|{text}" if text else ""
+    if btype in ("image", "document"):
+        src = block.get("source") or {}
+        data = src.get("data") or src.get("url") or ""
+        return f"{role}|{btype}|{hashlib.sha256(str(data).encode()).hexdigest()}"
+    if btype == "tool_result":
+        inner = block.get("content")
+        inner = [inner] if isinstance(inner, str) else inner or []
+        parts = [_canon("tool", b) for b in inner]
+        return f"{role}|tool_result|{block.get('tool_use_id')}|{bool(block.get('is_error'))}|" + "\x1f".join(p for p in parts if p)
+    clean = {k: v for k, v in block.items() if k != "cache_control"}
+    return f"{role}|" + json.dumps(clean, sort_keys=True, default=str)
+
+
+def _fingerprint(block: dict) -> str:
+    key = block.get("signature") or block.get("data") or block.get("id") or block.get("thinking") or ""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _walk(msgs: list, origin: str):
+    """(msgs to send, running prefix hash, fingerprint of the last thinking block kept).
+
+    A thinking block is kept only if the API would accept it as-is: same origin (provider, model, system, tools),
+    not rejected before, the content before it unchanged since it was signed (an image now a placeholder, a cut,
+    a reminder no longer sent all change it), and the block before it in the chain is the one it was signed after.
+    Removal is deterministic, so a later block signed after a removal stays valid."""
+    out, h, last = [], hashlib.sha256(), ""
+    for msg in msgs:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        role, content = msg.get("role", "user"), msg.get("content")
+        reply = msg.get("_thinking")
+        if reply is not None:
+            msg = {k: v for k, v in msg.items() if k != "_thinking"}
+            reply = [b for b in reply if isinstance(b, dict)]
+            # A full ordered reply (text between thinking) replays whole; else thinking goes before the string text.
+            full = any(b.get("type") == "text" for b in reply)
+            if full:
+                blocks = reply
+            else:
+                blocks = [*reply, *([{"type": "text", "text": content}] if isinstance(content, str) else content or [])]
+        else:
+            blocks = content if isinstance(content, list) else [content]
+        kept, changed = [], False
+        for b in blocks:
+            if isinstance(b, dict) and b.get("type") in THINKING_TYPES:
+                ok = (b.get("origin") == origin and not b.get("rejected")
+                      and b.get("prefix") == h.hexdigest()[:16] and b.get("prev", "") == last)
+                if ok:
+                    last = _fingerprint(b)
+                    kept.append(b)
+                else:
+                    changed = True
+                continue
+            piece = _canon(role, b)
+            if piece:
+                h.update(piece.encode() + b"\x00")
+            kept.append(b)
+        if reply is not None:
+            has_thinking = any(b.get("type") in THINKING_TYPES for b in kept)
+            out.append({**msg, "content": kept} if (has_thinking or full) else msg)
+        elif changed:
+            out.append({**msg, "content": kept})
+        else:
+            out.append(msg)
+    return out, h, last
+
+
+def drop_foreign_thinking(msgs: list, origin: str) -> list:
+    """msgs with every thinking block the API would refuse removed (see _walk); input never mutated."""
+    return _walk(msgs, origin)[0]
+
+
+def thinking_origin(model: str | None, provider: str | None, msgs: list, tools=None) -> str:
+    """'provider/model_id/hash' of the call that produced a reply; its thinking replays only to the same origin."""
     from micro_cc.models import catalog, providers
 
     provider = provider or providers.active_provider()
     model_id, _api = catalog.resolve(_alias(model, provider), provider)
-    return _origin(provider, model_id, system_msgs)
+    return _origin(provider, model_id, msgs, tools)
 
 
-def drop_foreign_thinking(msgs: list, origin: str) -> list:
-    """Remove thinking from another model or system prompt (or unstamped); its signature/blob 400s on replay."""
-    out = []
-    for msg in msgs:
-        if isinstance(msg, dict) and "_thinking" in msg:
-            # A final reply stores its thinking beside its string text; same-origin thinking goes back as blocks.
-            thinking = [b for b in msg["_thinking"] or [] if isinstance(b, dict) and b.get("origin") == origin]
-            msg = {k: v for k, v in msg.items() if k != "_thinking"}
-            if thinking and isinstance(msg.get("content"), str):
-                msg["content"] = [*thinking, {"type": "text", "text": msg["content"]}]
-            out.append(msg)
-            continue
-        content = msg.get("content") if isinstance(msg, dict) else None
-        if not isinstance(content, list) or msg.get("role") != "assistant":
-            out.append(msg)
-            continue
-        kept = [
-            b for b in content
-            if not (isinstance(b, dict) and b.get("type") == "thinking")
-            or b.get("origin") == origin
-        ]
-        out.append({**msg, "content": kept} if len(kept) != len(content) else msg)
-    return out
+def stamp_thinking(blocks: list, input_msgs: list, origin: str) -> None:
+    """Stamp the thinking dicts of a reply (its blocks in model order) with origin, prefix and prev for replay."""
+    _sent, h, last = _walk(input_msgs, origin)  # the same walk model_call sent, so prev is what the model saw
+    for b in blocks:
+        if b.get("type") in THINKING_TYPES:
+            b.update(origin=origin, prefix=h.hexdigest()[:16], prev=last)
+            last = _fingerprint(b)
+        else:
+            piece = _canon("assistant", b)
+            if piece:
+                h.update(piece.encode() + b"\x00")
 
 
 async def prewarm(model: str | None = None) -> None:
@@ -126,18 +204,34 @@ async def model_call(
     alias = _alias(model, provider)
     model_id, api = catalog.resolve(alias, provider)
     module = import_module(f"micro_cc.models.apis.{_APIS[api]}")
-    if isinstance(input, list):
-        input = drop_foreign_thinking(input, _origin(provider, model_id, input))
-    return await module.call(
-        provider, alias, model_id,
-        input=input,
-        encoded_image=encoded_image,
-        tools=tools,
-        stream=stream,
-        thinking=thinking,
-        reasoning_effort=reasoning_effort,
-        max_tokens=max_tokens,
-        client_timeout=client_timeout,
-        pdf=pdf,
-        retries=retries,
-    )
+    origin = _origin(provider, model_id, input, tools) if isinstance(input, list) else ""
+
+    def send(msgs):
+        return module.call(
+            provider, alias, model_id,
+            input=drop_foreign_thinking(msgs, origin) if origin else msgs,
+            encoded_image=encoded_image,
+            tools=tools,
+            stream=stream,
+            thinking=thinking,
+            reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
+            client_timeout=client_timeout,
+            pdf=pdf,
+            retries=retries,
+        )
+
+    try:
+        return await send(input)
+    except ThinkingRejected as e:
+        if not origin:
+            raise
+        # The API refused replayed thinking the guard did not predict. Mark every block of this origin rejected
+        # (the caller's dicts, so stamp_thinking and later calls agree) and send none of it: removing all is valid.
+        print(f"\n[{provider} model_call]: replayed thinking refused, resending without it: {e}", file=sys.stderr, flush=True)
+        for msg in input:
+            content = msg.get("content") if isinstance(msg, dict) else None
+            for b in [*(content if isinstance(content, list) else []), *(msg.get("_thinking") or [] if isinstance(msg, dict) else [])]:
+                if isinstance(b, dict) and b.get("type") in THINKING_TYPES and b.get("origin") == origin:
+                    b["rejected"] = True
+        return await send(input)

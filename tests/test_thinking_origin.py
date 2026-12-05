@@ -1,4 +1,4 @@
-from micro_cc.models.client import _origin, drop_foreign_thinking
+from micro_cc.models.client import _origin, drop_foreign_thinking, stamp_thinking
 from micro_cc.utils import system_prompt_
 from micro_cc.utils.msg_normalize_ import normalize_message, reconstruct_message
 
@@ -24,8 +24,14 @@ def _block(origin):
 
 
 def test_same_origin_kept():
-    b = _block(ANTH)
+    b = _block("")
+    stamp_thinking([b], _turn()[:1], ANTH)  # signed after "hi", as the loop stamps it
     assert _thinking(drop_foreign_thinking(_turn(b), ANTH)) == [b]
+
+
+def test_same_origin_without_prefix_stamp_dropped():
+    """Stored before stamping existed: its prefix can't be checked, so it is not replayed."""
+    assert _thinking(drop_foreign_thinking(_turn(_block(ANTH)), ANTH)) == []
 
 
 def test_other_model_dropped_tool_use_kept():

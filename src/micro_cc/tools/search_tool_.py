@@ -2,6 +2,8 @@ from micro_cc.models.schema import function_to_schema
 from functools import partial
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
+import importlib.util
+import inspect
 import json
 import platform
 
@@ -33,6 +35,9 @@ load_dotenv()
 
 TOOL_CATALOG = {}
 MCP_RESOLVED = {}
+
+# path -> (mtime, {name: entry}, load error or None): a user tool file is executed again only when it changes.
+_user_files: dict[str, tuple[float, dict, str | None]] = {}
 
 
 def _register(func, search_text: str):
@@ -193,11 +198,47 @@ def _summary(text: str) -> str:
     return ""
 
 
+def tools_dir() -> Path:
+    return Path.home() / ".micro-cc" / "tools"
+
+
+def catalog() -> dict:
+    """Addable tools: the builtins, then every public function of ~/.micro-cc/tools/<name>.py ("_" disables a file)."""
+    d = tools_dir()
+    paths = sorted(p for p in d.glob("*.py") if not p.name.startswith("_")) if d.is_dir() else []
+    for gone in set(_user_files) - {str(p) for p in paths}:
+        del _user_files[gone]
+    merged = dict(TOOL_CATALOG)
+    for p in paths:
+        mtime = p.stat().st_mtime
+        if _user_files.get(str(p), (None,))[0] != mtime:
+            entries, error = {}, None
+            try:
+                spec = importlib.util.spec_from_file_location(f"micro_cc_tool_{p.stem}", p)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                for name, fn in vars(module).items():
+                    if not inspect.isfunction(fn) or fn.__module__ != module.__name__ or name.startswith("_"):
+                        continue  # imports and _helpers are not tools
+                    if name in TOOL_CATALOG:
+                        raise ValueError(f"{name} is a builtin tool name, rename it")
+                    entries[name] = {"func": fn, "schema": function_to_schema(fn)}
+            except Exception as e:
+                entries, error = {}, f"{type(e).__name__}: {e}"
+            _user_files[str(p)] = (mtime, entries, error)
+        for name, entry in _user_files[str(p)][1].items():
+            merged.setdefault(name, entry)  # two files, one name: the first file wins
+    return merged
+
+
 def discover(project_dir: str = "") -> str:
     lines = ["# Tools you can add (use search_tools(action=\"add\", names=\"...\"), then call via use_tool_)", ""]
-    for name, data in TOOL_CATALOG.items():
+    for name, data in catalog().items():
         desc = _summary(data["schema"].get("description", ""))
         lines.append(f"- {name} — {desc}")
+    broken = [f"- {Path(p).name}: {err}" for p, (_, _, err) in _user_files.items() if err]
+    if broken:
+        lines += ["", f"# Tool files in {tools_dir()} that failed to load (skipped)", "", *broken]
 
     mcp_catalog = get_effective_mcp_catalog(project_dir)
     if mcp_catalog:
@@ -217,8 +258,9 @@ def schema_text(schema: dict) -> str:
 
 
 def find_tool_schema(name: str):
-    if name in TOOL_CATALOG:
-        return TOOL_CATALOG[name]["schema"]
+    deferred = catalog()
+    if name in deferred:
+        return deferred[name]["schema"]
     for resolved in MCP_RESOLVED.values():
         for schema in resolved["tools"]:
             if schema["name"] == name:
@@ -249,6 +291,7 @@ async def search_tools(
             Required for action="add", ignored for action="discover".
     """
     mcp_catalog = get_effective_mcp_catalog(project_dir)
+    deferred = catalog()
 
     if action == "discover":
         return discover(project_dir)
@@ -260,7 +303,7 @@ async def search_tools(
     if not wanted:
         return "action=\"add\" needs names=\"...\" — call action=\"discover\" first to see what's available."
 
-    unknown = [n for n in wanted if n not in TOOL_CATALOG and n not in mcp_catalog]
+    unknown = [n for n in wanted if n not in deferred and n not in mcp_catalog]
     if unknown:
         return (
             f"Unknown tool/MCP name(s): {', '.join(unknown)}. "
@@ -269,8 +312,8 @@ async def search_tools(
 
     sections = []
     for name in wanted:
-        if name in TOOL_CATALOG:
-            sections.append(f"## {name}\n{schema_text(TOOL_CATALOG[name]['schema'])}")
+        if name in deferred:
+            sections.append(f"## {name}\n{schema_text(deferred[name]['schema'])}")
             continue
         mcp_tools, routing, failures = await resolve_mcp_tools([mcp_catalog[name]], project_dir)
         if failures:
@@ -285,10 +328,3 @@ async def search_tools(
         "matching its schema below.\n\n" + "\n\n".join(sections)
     )
 
-
-def get_tool_schema(name: str):
-    return TOOL_CATALOG[name]["schema"]
-
-
-def get_tool_func(name: str):
-    return TOOL_CATALOG[name]["func"]
