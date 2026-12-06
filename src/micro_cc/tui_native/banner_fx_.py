@@ -110,8 +110,7 @@ class AnimatedBanner:
         g, px = Grid(width, rows), [[None] * width for _ in range(2 * rows)]
         e = {"width": width, "rows": rows, "t": now - self._start, "dt": dt, "hue": self._hue,
              "colors": list(theme_store_.get("banner_colors")), "bg": theme_store_.get("bg"), "fg": theme_store_.get("fg"),
-             "logo": (0, 0, logo_w, rows), "free": free,
-             "focus": (free[0] + free[2] / 2 if free[2] >= 24 else width * 0.7, rows * 2 * 0.42)}
+             "text": logo, "logo": (0, 0, logo_w, rows), "free": free}
         for name in self._layers:
             e["state"] = self._state.setdefault(name, {})
             if name in banner_scenes_.SCENES:

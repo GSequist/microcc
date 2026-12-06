@@ -32,34 +32,48 @@ def make(setting):
         settings_store_.get_setting = orig
 
 
-def frames(b, n=3):
+def frames(b, n=3, gap=0.02):
     out = []
     for _ in range(n):
         b.step()
         out.append(b.render(W))
-        time.sleep(0.02)
+        time.sleep(gap)
     return out
 
 
 class SceneTests(ModsCase):
     def test_setting_parses_to_layers(self):
         self.assertEqual(banner_scenes_.layers("off"), [])
-        self.assertEqual(banner_scenes_.layers("warp+torus"), ["warp", "torus"])
-        self.assertEqual(banner_scenes_.layers("winter+torus"), ["winter", "torus"])
+        self.assertEqual(banner_scenes_.layers("winter+hop"), ["winter", "hop"])
+        self.assertEqual(banner_scenes_.layers("hop+auto")[0], "hop")
+        self.assertIn(banner_scenes_.layers("hop+auto")[1], banner_scenes_.SEASONS)  # auto works inside a stack
         self.assertEqual(banner_scenes_.layers(["spring", "hop"]), ["spring", "hop"])
         self.assertEqual(len(banner_scenes_.layers("auto")), 1)
 
     def test_every_stack_keeps_the_logo_and_moves(self):
         base = text_of(make("off").render(W))
-        for setting in ("winter", "summer", "warp+torus", "hop", "autumn+hop"):
-            shots = frames(make(setting))
+        for setting in ("winter", "summer", "spring"):
+            shots = frames(make(setting), gap=0.2)
             for row_base, row_scene in zip(base, text_of(shots[-1])):
                 for a, b in zip(row_base, row_scene):
                     if a != " ":
                         self.assertEqual(a, b, setting)  # every logo/tagline glyph survives
             self.assertNotEqual(shots[0], shots[-1], setting)
-        self.assertAlmostEqual(make("hop").frame_s, 1 / 30)
+        self.assertAlmostEqual(make("hop").frame_s, 1 / 20)
         self.assertAlmostEqual(make("winter").frame_s, 0.1)
+
+    def test_hop_lifts_the_real_m(self):
+        base = text_of(make("off").render(W))
+        b = make("hop")
+        b._start = time.monotonic() - 1.0  # resting
+        self.assertEqual(text_of(frames(b, 1)[0])[3:8], base[3:8])
+        b._start = time.monotonic() - 2.24  # mid-air: the m is 3 rows up, every other letter where it was
+        rows = text_of(frames(b, 1)[0])
+        self.assertTrue(rows[0].startswith("88,dPYba,,adPYba,"))
+        self.assertEqual([rows[r][:18].strip() for r in (5, 6, 7)], ["", "", ""])  # its old place is empty
+        self.assertEqual(rows[4][:18], base[7][:18])
+        for r in range(3, 8):
+            self.assertEqual(rows[r][18:].rstrip(), base[r][18:].rstrip())
 
     def test_mod_scene_layers_in(self):
         self._w("mods/sky/mod.py", "def register(on):\n    @on('banner_scene', name='bar')\n"
@@ -76,7 +90,7 @@ class SceneTests(ModsCase):
             mods_._check("banner_scene", {})  # needs name=
 
     def test_frame_is_cheap(self):
-        b = make("warp+torus+hop")
+        b = make("winter+hop")
         b.render(W)
         t = time.perf_counter()
         for _ in range(10):
