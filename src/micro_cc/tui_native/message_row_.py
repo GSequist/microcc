@@ -174,7 +174,7 @@ class StreamingRow:
         return self._stable_lines + _render_to_lines(render_md(text[boundary:], dim=dim), width)
 
     def render(self, width: int) -> list[str]:
-        if self._cached_width == width and self._cached_lines is not None and not self._live:
+        if self._cached_width == width and self._cached_lines is not None:
             return self._cached_lines
         text = self._content[:self._shown]
         if not text:

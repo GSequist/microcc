@@ -66,6 +66,16 @@ class ChartTests(unittest.TestCase):
         self.assertFalse(renderers_.animating(msg) or row._live)
         self.assertIs(row.render(80), final)  # cached from here on
 
+    def test_streaming_row_survives_its_cache(self):
+        # regression: the animation check leaked into StreamingRow and a cached frame raised, blanking the row
+        from micro_cc.tui_native.message_row_ import StreamingRow
+        row = StreamingRow(mode="thinking")
+        row.append("weighing the lockfile diff")
+        row.reveal(100)
+        first = row.render(80)
+        self.assertTrue(first)
+        self.assertIs(row.render(80), first)
+
     def test_tool_returns_stats_only(self):
         out = chart_(kind="line", labels=["a", "b", "c"], series=[{"name": "s", "values": [1, 9, 4]}])
         self.assertIn("max 9 at b", out)
