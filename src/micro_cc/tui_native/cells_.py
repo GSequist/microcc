@@ -310,6 +310,23 @@ class Grid:
         if src.caret and 0 <= src.caret[0] < w and 0 <= src.caret[1] < h:
             self.caret = (x + src.caret[0], y + src.caret[1])
 
+    def pixels(self, x: int, y: int, buf: list[list[str | None]], under: bool = False) -> None:
+        """Half-block pixels: buf rows are '#rrggbb' or None, two per cell row (▀ fg = top, bg = bottom).
+        under=True only fills blank cells, so text and glyphs drawn earlier stay on top."""
+        for r in range(len(buf) // 2):
+            if not self._has_row(y + r):
+                return
+            top, bot, row_c, row_s = buf[2 * r], buf[2 * r + 1], self.ch[y + r], self.st[y + r]
+            for c in range(min(len(top), self.width - x)):
+                if under and (row_c[x + c] != " " or row_s[x + c]):
+                    continue
+                if top[c] and bot[c]:
+                    row_c[x + c], row_s[x + c] = "▀", style(fg=top[c], bg=bot[c])
+                elif top[c]:
+                    row_c[x + c], row_s[x + c] = "▀", style(fg=top[c])
+                elif bot[c]:
+                    row_c[x + c], row_s[x + c] = "▄", style(fg=bot[c])
+
     def paint(self, x: int, y: int, w: int, add: int = 0, remove: int = 0, fg=None, bg=None) -> None:
         """Restyle cells in place (selection, search hits, highlights) without touching their text."""
         if not (0 <= y < len(self.st)):

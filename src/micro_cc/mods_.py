@@ -19,8 +19,8 @@ from micro_cc.tui_native.keys_ import matches_key, parse_key, parse_key_id
 from micro_cc.utils.loop_events_ import AGENT_TYPES
 
 API_VERSION = 2
-EVENTS = ("render", "glyphs", "command", "key", "pane", "pane_key", "pane_click", "agent")
-PANE_EVENTS = ("pane", "pane_key", "pane_click")
+EVENTS = ("render", "glyphs", "command", "key", "pane", "pane_key", "pane_click", "banner_scene", "agent")
+PANE_EVENTS = ("pane", "pane_key", "pane_click", "banner_scene")  # need name=
 LEGACY = ("commands", "renderers", "panels", "keys.json", "glyphs.json", "banner.txt")
 SLOW_S = 0.1  # sync handler self-time that disables its mod after it returns
 HANG_S = 0.5  # sync handler self-time at which the watchdog interrupts it
@@ -410,6 +410,11 @@ def render_pane(name: str, width: int, height: int, focused: bool) -> list[str] 
     for row in rows:
         row.truncate(width, overflow="ellipsis")  # crop explicitly; Rich no_wrap still wraps here
     return _render_to_lines(Text("\n").join(rows), width)[:height]
+
+
+def banner_scene(name: str, e: dict) -> None:
+    """Run a mod's banner layer: it draws into e["grid"] / e["px"]; a failure disables the mod, the banner goes on."""
+    dispatch("banner_scene", e, lambda e: None, name=name)
 
 
 def pane_key(name: str, data: str) -> bool:

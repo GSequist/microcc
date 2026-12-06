@@ -385,15 +385,7 @@ def _surface(spec: dict, g: Grid, x: int, y: int, W: int, H: int, palette: list[
                     if 0 <= px < PW and 0 <= py < PH:
                         buf[py][px] = line
 
-    for r in range(H):
-        top, bot = buf[2 * r], buf[2 * r + 1]
-        for c in range(PW):
-            if top[c] and bot[c]:
-                g.put(x + c, y + r, "▀", cells_.style(fg=top[c], bg=bot[c]))
-            elif top[c]:
-                g.put(x + c, y + r, "▀", cells_.style(fg=top[c]))
-            elif bot[c]:
-                g.put(x + c, y + r, "▄", cells_.style(fg=bot[c]))
+    g.pixels(x, y, buf)
     dim = cells_.style(dim=True)
     cx = g.put(x, y + H, f"{spec['series'][0]['name']} … {spec['series'][-1]['name']}   {fmt(lo)} ", dim)
     for i in range(12):
