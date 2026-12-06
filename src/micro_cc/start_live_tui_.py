@@ -835,7 +835,7 @@ class MicroTui():
 
     async def _banner_fx_loop(self) -> None:
         while True:
-            await asyncio.sleep(banner_fx_.FRAME_S)
+            await asyncio.sleep(self.banner.frame_s)
             if self.banner.step():
                 self.request_render()
 
