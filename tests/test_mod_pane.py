@@ -49,7 +49,7 @@ def make_app():
     root = VStack()
     root.add(split, grow=1)
     prompt = object()
-    app = SimpleNamespace(_pane_name=None, _pane_focused=False, _input_mode="idle", main_split=split, root=root,
+    app = SimpleNamespace(_pane_name=None, _pane_focused=False, _pane_live=False, _pane_frame=0, _input_mode="idle", main_split=split, root=root,
                           tui=TuiAltScreen(root), prompt=prompt, focus=prompt, flashes=[],
                           request_render=lambda: None)
     app.get_focus = lambda: app.focus
@@ -164,6 +164,31 @@ class TestLayout(PaneCase):
         self.assertEqual(set().union(*map(kitty_ids, lines)), {77})
         self.assertTrue(lines[1].startswith(seq))  # placed at column 0, whole transmit kept
         self.assertIn("│", strip_terminal_sequences(lines[1]))  # pane still stitched on the image row
+
+    def test_grid_pane_and_animate(self):
+        self._w("mods/pm/mod.py", "import time\nDRAWS = []\ndef register(on):\n    @on('pane', name='p')\n"
+                "    def draw(api, e, nxt):\n        DRAWS.append(1)\n        g = e['grid'](e['width'], e['height'])\n"
+                "        g.box((0, 0, e['width'], e['height']), title='cells')\n        g.put(2, 2, 'hi')\n        return g\n")
+        mods_.load()
+        mod = sys.modules["micro_cc_mods.pm.mod"]
+        from micro_cc.tui_native.cells_ import Grid
+        orig = mods_.dispatch
+        mods_.dispatch = lambda ev, e, *a, **k: orig(ev, {**e, "grid": Grid} if ev == "pane" else e, *a, **k)
+        try:
+            self.assertTrue(pane_.open_pane(self.app, "p"))
+            lines = frame(self.app)
+            pw = W * 40 // 100
+            plain = [strip_terminal_sequences(l) for l in lines]
+            self.assertTrue(plain[0][W - pw:].startswith("╭─ cells ─"))
+            self.assertEqual(plain[2][W - pw + 2:W - pw + 4], "hi")
+            frame(self.app)
+            self.assertEqual(len(mod.DRAWS), 1)  # cached while still
+            self.app._pane_live = True
+            self.app._pane_frame += 1
+            frame(self.app)
+            self.assertEqual(len(mod.DRAWS), 2)  # animating: a new frame draws again
+        finally:
+            mods_.dispatch = orig
 
     def test_unknown_pane_refused(self):
         self.assertFalse(pane_.open_pane(self.app, "nope"))

@@ -20,7 +20,7 @@ def open_pane(app, name: str, width="40%", persist: bool = True, side: str = "ri
     cache = {}
 
     def draw(w, h):
-        key = (mods_.generation(), w, h, app._pane_focused)
+        key = (mods_.generation(), w, h, app._pane_focused, app._pane_frame if app._pane_live else 0)
         if cache.get("key") != key:
             cache["key"], cache["lines"] = key, mods_.render_pane(name, w, h, app._pane_focused)
         return cache["lines"]
@@ -38,7 +38,7 @@ def open_pane(app, name: str, width="40%", persist: bool = True, side: str = "ri
 def close_pane(app) -> None:
     """Explicit close: also forgets it, so the next start doesn't reopen it."""
     app._pane_name = None
-    app._pane_focused = False
+    app._pane_focused = app._pane_live = False
     app.main_split.pane = None
     settings_store_.edit_setting("pane", {})
     app.request_render()
@@ -57,7 +57,7 @@ def restore(app) -> None:
 def on_closed(app) -> None:
     """HSplit saw the pane return None (its mod got disabled); the saved pane is kept for next start."""
     app._pane_name = None
-    app._pane_focused = False
+    app._pane_focused = app._pane_live = False
     app.request_render()
 
 

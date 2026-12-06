@@ -152,6 +152,8 @@ class MicroTui():
         ## mod side pane (tui_native/pane_.py)
         self._pane_name: str | None = None
         self._pane_focused = False
+        self._pane_live = False  # api.animate(): the pane redraws every frame
+        self._pane_frame = 0
         # Seed from disk so an old compaction doesn't flash "compacted just now" on launch.
         _existing_checkpoint = load_checkpoint(self._project_dir)
         self._last_checkpoint_index = (
@@ -298,6 +300,9 @@ class MicroTui():
             if self._tick_stream():
                 self._dirty = True
             if renderers_.any_animating():  # a chart is mid draw-in or spin
+                self._dirty = True
+            if self._pane_live and self._pane_name:
+                self._pane_frame += 1  # new cache key: the mod pane draws again this frame
                 self._dirty = True
             if self._dirty:
                 try:

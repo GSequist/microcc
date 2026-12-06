@@ -163,14 +163,13 @@ class _Chart:
         self.spec, self.key = spec, key
 
     def __rich_console__(self, console, options):
-        c = theme_store_.get
-        palette = [c(t) for t in ("accent", "info", "ok", "warn", "paused", "running")]
+        palette, bg = chart_.theme_palette()
         born, _ = _SHOWN.setdefault(self.key, (time.monotonic(), SPIN_S if self.spec["kind"] == "surface" else DRAW_IN_S))
         age = time.monotonic() - born
         t = 1 - (1 - min(1.0, age / DRAW_IN_S)) ** 3  # ease out
         angle = chart_.REST_ANGLE + SPIN_RAD_S * (min(age, SPIN_S) - SPIN_S)  # lands exactly on the rest angle
         g = Grid(max(24, options.max_width - 2))
-        chart_.paint(self.spec, g, 0, 0, g.width, palette, c("bg"), t=t, angle=angle)
+        chart_.paint(self.spec, g, 0, 0, g.width, palette, bg, t=t, angle=angle)
         for line in g.to_lines():
             yield Text.from_ansi(line, no_wrap=True)
 

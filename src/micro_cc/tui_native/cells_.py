@@ -296,6 +296,20 @@ class Grid:
             if xa > 0 and row_c[xa - 1] and get_character_cell_size(row_c[xa - 1][-1]) == 2:
                 row_c[xa - 1] = " "  # its right half was overwritten
 
+    def paste(self, src: "Grid", rect) -> None:
+        """Copy src's cells into rect, clipped to both (src's top-left at the rect's top-left)."""
+        x, y, w, h = rect
+        x0, x1 = max(0, x), min(self.width, x + w, x + src.width)
+        if x1 <= x0:
+            return
+        for i in range(min(h, src.height)):
+            if not self._has_row(y + i):
+                return
+            self.ch[y + i][x0:x1] = src.ch[i][x0 - x:x1 - x]
+            self.st[y + i][x0:x1] = src.st[i][x0 - x:x1 - x]
+        if src.caret and 0 <= src.caret[0] < w and 0 <= src.caret[1] < h:
+            self.caret = (x + src.caret[0], y + src.caret[1])
+
     def paint(self, x: int, y: int, w: int, add: int = 0, remove: int = 0, fg=None, bg=None) -> None:
         """Restyle cells in place (selection, search hits, highlights) without touching their text."""
         if not (0 <= y < len(self.st)):

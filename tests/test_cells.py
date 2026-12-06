@@ -36,6 +36,13 @@ class TestCells(unittest.TestCase):
         g.blit((6, 1, 3, 1), ["xyzw"])
         self.assertEqual([g.row_text(0), g.row_text(1)], ["..abc.....", "......xyz."])
 
+    def test_paste_clips_to_rect(self):
+        src = Grid(6, 3)
+        src.fill((0, 0, 6, 3), char="#")
+        g = Grid(8, 4)
+        g.paste(src, (5, 2, 2, 5))
+        self.assertEqual([g.row_text(y) for y in range(4)], ["        ", "        ", "     ## ", "     ## "])
+
     def test_split_fixed_and_flex(self):
         self.assertEqual(split((0, 0, 10, 4), "cols", [3, -1, -1], gap=1), [(0, 0, 3, 4), (4, 0, 2, 4), (7, 0, 3, 4)])
         self.assertEqual(sum(r[3] for r in split((0, 0, 1, 7), "rows", [-1, -1, -1])), 7)

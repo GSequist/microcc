@@ -3,7 +3,8 @@
 from types import SimpleNamespace
 
 from micro_cc import mods_
-from micro_cc.tui_native import pane_
+from micro_cc.tui_native import cells_, pane_
+from micro_cc.utils import chart_
 from micro_cc.utils.tokenization_simple import token_stats
 
 
@@ -26,6 +27,20 @@ def make_ui(app) -> SimpleNamespace:
         mods_.bump()
         app.request_render()
 
+    def animate(on: bool = True) -> None:
+        app._pane_live = bool(on)
+        app.request_render()
+
+    def chart(spec: dict, grid, rect, t: float = 1.0, angle: float = chart_.REST_ANGLE) -> int:
+        """Paint a chart_ spec into rect (x, y, w, h) of grid in theme colors, clipped to it; rows it wanted, ValueError on a bad spec."""
+        if err := chart_.validate(spec):
+            raise ValueError(err)
+        palette, bg = chart_.theme_palette()
+        drawn = cells_.Grid(rect[2])
+        rows = chart_.paint(spec, drawn, 0, 0, rect[2], palette, bg, t=t, angle=angle)
+        grid.paste(drawn, rect)
+        return rows
+
     def transcript_path(project_dir: str | None = None) -> str:
         """messages.jsonl of this project or a subagent's; absent under Postgres storage."""
         from micro_cc.utils.msg_store_ import _get_storage_dir
@@ -47,4 +62,10 @@ def make_ui(app) -> SimpleNamespace:
         focus_pane=lambda on=True: pane_.focus(app, on),
         subagents=lambda: [dict(s) for s in app._subagent_snapshot],
         transcript_path=transcript_path,
+        animate=animate,
+        grid=lambda width, height=None: cells_.Grid(width, height),
+        style=cells_.style,
+        split=cells_.split,
+        inset=cells_.inset,
+        chart=chart,
     )

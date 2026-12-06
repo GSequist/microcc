@@ -14,6 +14,7 @@ from pathlib import Path
 
 from rich.text import Text
 
+from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.keys_ import matches_key, parse_key, parse_key_id
 from micro_cc.utils.loop_events_ import AGENT_TYPES
 
@@ -391,9 +392,12 @@ def render_pane(name: str, width: int, height: int, focused: bool) -> list[str] 
     if not has("pane", name=name):
         return None
     e = {"name": name, "width": width, "height": height, "focused": focused}
-    lines = dispatch("pane", e, lambda e: [], norm=_lines, name=name)[:height]
+    lines = dispatch("pane", e, lambda e: [], norm=lambda x: x if isinstance(x, Grid) else _lines(x), name=name)
     if not has("pane", name=name):
         return None  # its mod failed during this very call
+    if isinstance(lines, Grid):
+        return lines.to_lines()[:height]  # drawn on cells (api.grid): no markup step
+    lines = lines[:height]
     if not lines:
         return []
     from micro_cc.tui_native.message_row_ import _render_to_lines

@@ -20,6 +20,12 @@ _MAX_SURFACE = 80  # rows/columns of a surface grid: every quad is shaded each f
 REST_ANGLE = 0.6  # surface yaw when not spinning
 
 
+def theme_palette() -> tuple[list[str], str]:
+    """Series colors and background from the active theme."""
+    from micro_cc.utils import theme_store_
+    return [theme_store_.get(k) for k in ("accent", "info", "ok", "warn", "paused", "running")], theme_store_.get("bg")
+
+
 def fmt(v: float) -> str:
     if v == int(v) and abs(v) < 1e15:
         return f"{int(v):,}"
