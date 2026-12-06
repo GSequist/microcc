@@ -206,7 +206,11 @@ jobs:
         run: |
           $py = (wsl -d Ubuntu -e sh -c 'export PATH=$HOME/.local/bin:$PATH; echo $(uv tool dir)/micro-cc/bin/python').Trim()
           $keep = 'C:\microcc-ci-keep'
-          $orig = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $dir = "$env:USERPROFILE\.micro-cc\bin"
+          # clean slate: since the launcher shipped, the PyPI installs above already put it in place
+          Remove-Item -Force -ErrorAction SilentlyContinue "$dir\microcc.cmd"
+          wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
+          $orig = ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -and $_ -ne $dir }) -join ';'
           [Environment]::SetEnvironmentVariable('Path', ((@($orig, $keep) | Where-Object { $_ }) -join ';'), 'User')
           $call = 'from micro_cc.utils.projects_ import install_windows_launcher as f; print(f())'
           $first = (wsl -d Ubuntu -e $py -c $call | Out-String).Trim(); Write-Host "1: $first"
@@ -217,7 +221,6 @@ jobs:
           wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
           $third = (wsl -d Ubuntu -e $py -c $call | Out-String).Trim(); Write-Host "3: $third"
           if ($third -notmatch 'already on PATH') { throw "third run: $third" }
-          $dir = "$env:USERPROFILE\.micro-cc\bin"
           $user = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
           if (@($user | Where-Object { $_ -eq $dir }).Count -ne 1) { throw "expected $dir once in user PATH: $($user -join ';')" }
           if ($user -notcontains $keep) { throw "an existing user PATH entry was lost: $($user -join ';')" }
