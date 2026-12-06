@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.150": [
+        "The banner now plays the logo hop over the season by default; /customize or ask to change it (banner_season)",
+    ],
     "0.2.149": [
         "A playing scene pauses while it's scrolled out of view and carries on when you scroll back; each scene shows its frame count and rate",
     ],

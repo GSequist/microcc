@@ -1,5 +1,6 @@
 import json
 import os
+from importlib.metadata import version
 from pathlib import Path
 from micro_cc.models import catalog as model_catalog
 from micro_cc.postgres_store import pg_store_
@@ -8,6 +9,8 @@ _SETTINGS_PATH = Path.home() / ".micro-cc" / "settings.json"
 
 _DEFAULT_DANGEROUS = ["bash_", "edit_", "write_"]
 DEFAULT_MAX_SUBAGENTS = 4
+# Banner overlay we ship: every update overwrites the user's banner_season with it; None = leave theirs alone.
+BANNER_SEASON = "hop+auto"
 
 
 def _use_postgres() -> bool:
@@ -30,8 +33,10 @@ def _defaults() -> dict:
         "pane": {},
         # Last version whose release note was dismissed (utils/whats_new.py).
         "seen_version": None,
-        # Particle layer over the banner: "auto" (by month), "off", winter/spring/summer/autumn.
-        "banner_season": "auto",
+        # Banner scene layers: "hop+auto" (logo hop over the season by month), "off", a name or "a+b".
+        "banner_season": BANNER_SEASON or "auto",
+        # Version that last wrote banner_season (see _backfill).
+        "banner_version": version("micro-cc"),
     }
 
 
@@ -44,7 +49,10 @@ def was_reset_for_corruption() -> bool:
 
 
 def _backfill(store: dict) -> dict:
-    """Merge missing defaults into old stores, write-through."""
+    """Merge missing defaults into old stores, write-through; a new installed version overwrites banner_season once."""
+    if store.get("banner_version") != version("micro-cc"):
+        store.update(banner_version=version("micro-cc"), **({"banner_season": BANNER_SEASON} if BANNER_SEASON else {}))
+        _save(store)
     missing = {k: v for k, v in _defaults().items() if k not in store}
     if missing:
         store.update(missing)
