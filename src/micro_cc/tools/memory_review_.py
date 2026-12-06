@@ -10,6 +10,7 @@ from micro_cc.utils.tokenization_simple import save_token_stats, token_stats
 
 # Projects with a memory review in flight; a second one is skipped.
 _reviewing: set[str] = set()
+_MEMORY_REVIEW_MAX_ROUNDS = 12  # model turns one review may take
 
 
 async def review_memory(new_summary: str, model: str, project_dir: str) -> None:
