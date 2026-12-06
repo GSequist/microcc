@@ -1,6 +1,6 @@
 """Text input component with editing, undo, kill ring, and word navigation."""
 
-from micro_cc.tui_native.alt_screen_ import CURSOR_MARKER
+from micro_cc.tui_native.cells_ import CURSOR_MARKER
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.kill_ring_ import KillRing
 from micro_cc.tui_native.text_ import wrap_text_with_ansi

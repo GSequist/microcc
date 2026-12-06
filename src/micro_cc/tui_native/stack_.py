@@ -7,6 +7,9 @@ import traceback
 from dataclasses import dataclass
 from typing import Any
 
+from micro_cc.tui_native import cells_
+from micro_cc.tui_native.cells_ import Grid
+
 MAX_SIZE = sys.maxsize  # "no cap"
 
 # _safe_render isolates render() failures; one broken widget doesn't kill the whole frame.
@@ -216,20 +219,6 @@ class VStack:
 
 
 
-def _keep_images(left: str, out: str, left_w: int) -> str:
-    """Re-attach the kitty image escapes compositing strips, at their original column (CHA, zero-width)."""
-    start = left.find("\x1b_G")
-    if start == -1:
-        return out
-    from micro_cc.tui_native.text_utils_ import visible_width
-    end = left.rfind("\x1b\\") + 2  # chunked transmits are one contiguous run
-    c = visible_width(left[:start])
-    if c >= left_w:
-        return out
-    seq = left[start:end]
-    return seq + out if c == 0 else f"\x1b[{c + 1}G{seq}\x1b[1G{out}"
-
-
 class HSplit:
     """Conversation plus an optional right/top/bottom mod pane; collapses when too small or closed."""
 
@@ -296,15 +285,18 @@ class HSplit:
         if not self._pane_w:
             self.rect = None
             return lines
-        from micro_cc.tui_native.alt_screen_ import composite_tui_line
         right = self._draw_pane(self._pane_w, height)
         if right is None:
             return lines
         col = self._width - self._pane_w
         self.rect = (col, 0, self._pane_w, height)
-        bar = "\x1b[2m│\x1b[22m"
-        return [_keep_images(l, composite_tui_line(l, bar + r, col - 1, self._pane_w + 1, self._width), col - 1)
-                for l, r in zip(lines, right)]
+        grid = Grid(self._width, height)
+        grid.blit((0, 0, col - 1, height), lines)
+        bar = cells_.style(dim=True)
+        for y in range(height):
+            grid.put(col - 1, y, "│", bar)
+        grid.blit((col, 0, self._pane_w, height), right)
+        return grid.to_lines()
 
     def _vertical(self, height: int) -> list[str]:
         ph = self._pane_rows(height)

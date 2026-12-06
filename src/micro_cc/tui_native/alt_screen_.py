@@ -4,12 +4,10 @@ import sys
 from dataclasses import dataclass
 from typing import Protocol
 
+from micro_cc.tui_native import cells_
+from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.text_utils_ import (
-    extract_ansi_code,
-    extract_segments,
-    get_osc8_link_at_column,
     slice_by_column,
-    slice_with_width,
     strip_terminal_sequences,
     visible_width,
 )
@@ -51,14 +49,8 @@ def default_colors_sequence() -> str:
 ENTER_ALT_SCREEN = _enter()
 EXIT_ALT_SCREEN = _exit()
 
-# Marker emitted by focused components; extract_cursor_position finds and strips it.
-CURSOR_MARKER = "\x1b_pi:c\x07"
-
 # OSC 133 shell-integration markers some shells prepend to prompt lines.
 _OSC133_ZONE_PREFIX = re.compile(r"^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+")
-
-SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07"
-
 
 def render_layout_frame(root: Component, width: int, height: int) -> list[str]:
     """Render root at exactly height rows, using render_in() if available."""
@@ -77,99 +69,12 @@ def strip_osc133_zone(line: str) -> str:
     return _OSC133_ZONE_PREFIX.sub("", line)
 
 
-_KITTY_ID_RE = re.compile(r"(?:^|,)i=(\d+)(?:,|$)")
-
-
-def extract_kitty_image_ids(screen: list[str]) -> set[int]:
-    """Return set of Kitty image IDs present in the composed frame."""
-    ids = set()
-    for line in screen:
-        start = line.find("\x1b_G")
-        if start == -1:
-            continue
-        end = line.find(";", start)
-        if end == -1:
-            continue
-        m = _KITTY_ID_RE.search(line, start, end)
-        if m:
-            ids.add(int(m.group(1)))
-    return ids
-
-
-def composite_tui_line(base_line: str, overlay_line: str, start_col: int, overlay_width: int, total_width: int) -> str:
-    """Stitch overlay_line into base_line at start_col, preserving before/after content."""
-    after_start = start_col + overlay_width
-    before, before_width, after, after_width = extract_segments(
-        base_line, start_col, after_start, total_width - after_start, True,
-    )
-    overlay_text, overlay_w = slice_with_width(overlay_line, 0, overlay_width, True)
-    before_pad = max(0, start_col - before_width)
-    overlay_pad = max(0, overlay_width - overlay_w)
-    actual_before_width = max(start_col, before_width)
-    actual_overlay_width = max(overlay_width, overlay_w)
-    after_target = max(0, total_width - actual_before_width - actual_overlay_width)
-    after_pad = max(0, after_target - after_width)
-    result = (
-        before
-        + " " * before_pad
-        + SEGMENT_RESET
-        + overlay_text
-        + " " * overlay_pad
-        + SEGMENT_RESET
-        + after
-        + " " * after_pad
-    )
-    return result if visible_width(result) <= total_width else slice_by_column(result, 0, total_width, True)
-
-
 @dataclass
 class SearchMatch:
     """One search query occurrence in content coordinates, not screen coordinates."""
     row: int
     start_col: int
     end_col: int
-
-
-def composite_overlays(screen: list[str], width: int, height: int, overlay_stack: "list[OverlayEntry]") -> list[str]:
-    """Stack visible overlays onto screen; grow height to prevent cutoff at bottom anchors."""
-    visible = [e for e in overlay_stack if not e.hidden]
-    if not visible:
-        return screen
-    result = list(screen)
-    rendered = []
-    min_lines_needed = len(result)
-    for entry in sorted(visible, key=lambda e: e.focus_order):
-        w, _, _, max_height = entry.layout(width, height)
-        overlay_lines = entry.component.render(w)
-        if max_height is not None and len(overlay_lines) > max_height:
-            overlay_lines = overlay_lines[:max_height]
-        _, row, col, _ = entry.layout(width, height, len(overlay_lines))
-        rendered.append((overlay_lines, row, col, w))
-        entry.last_rect = (row, col, w, len(overlay_lines))
-        min_lines_needed = max(min_lines_needed, row + len(overlay_lines))
-
-    working_height = max(len(result), height, min_lines_needed)
-    while len(result) < working_height:
-        result.append("")
-    viewport_start = max(0, working_height - height)
-
-    for overlay_lines, row, col, w in rendered:
-        for i, overlay_line in enumerate(overlay_lines):
-            idx = viewport_start + row + i
-            if 0 <= idx < len(result):
-                truncated = overlay_line if visible_width(overlay_line) <= w else slice_by_column(overlay_line, 0, w, True)
-                result[idx] = composite_tui_line(result[idx], truncated, col, w, width)
-    return result[viewport_start:] if viewport_start else result
-
-
-def clip_overwide_line(line: str, width: int) -> str:
-    """Truncate line to width columns."""
-    return slice_by_column(line, 0, width) if visible_width(line) > width else line
-
-
-def apply_line_resets(line: str) -> str:
-    """Append reset sequence to stop color/style bleeding to next line."""
-    return line + SEGMENT_RESET
 
 
 # --- Flashes -----------------------------------------------------------
@@ -197,30 +102,13 @@ class AltScreenFlashContainer:
     def dispose(self) -> None:
         self._entries.clear()
 
-    def render(self, width: int) -> list[str]:
-        out = []
-        for e in self._entries:
-            text = f" {e.message} "
-            if visible_width(text) > width:
-                text = slice_by_column(text, 0, width)
-            out.append(f"\x1b[7m{text}\x1b[27m")
-        return out
-
-
-def composite_flashes(screen: list[str], width: int, height: int, flashes: AltScreenFlashContainer) -> list[str]:
-    flashes.expire()
-    flash_lines = flashes.render(width)[-height:] if height else []
-    if not flash_lines:
-        return screen
-    result = list(screen)
-    while len(result) < height:
-        result.append("")
-    for row, line in enumerate(flash_lines):
-        flash_width = visible_width(line)
-        if flash_width == 0:
-            continue
-        result[row] = composite_tui_line(result[row] if row < len(result) else "", line, width - flash_width, flash_width, width)
-    return result
+    def draw(self, grid: Grid) -> None:
+        """Right-aligned inverse banners from the top row down."""
+        self.expire()
+        inverse = cells_.style(inverse=True)
+        for row, e in enumerate(self._entries[-grid.height:] if grid.height else []):
+            text = f" {e.message} "[:grid.width]
+            grid.put(grid.width - len(text), row, text, inverse)
 
 
 # --- Overlays ------------------------------------------------------------
@@ -385,9 +273,7 @@ def _word_segments(line: str) -> list[str]:
 class TuiAltScreen:
     def __init__(self, root: Component):
         self.root = root
-        self.previous_screen: list[str] = []
-        self.previous_width = 0
-        self.previous_height = 0
+        self.previous_screen: Grid | None = None  # last frame written; falsy forces a full repaint
         # Kitty image placements persist until explicitly deleted; evict ids no longer in the frame.
         self._visible_kitty_image_ids: set[int] = set()
 
@@ -500,35 +386,19 @@ class TuiAltScreen:
                 pass
         self.search_selected = 0 if matches else -1
 
-    def apply_search_highlights(self, screen: list[str]) -> list[str]:
+    def paint_search_hits(self, grid: Grid) -> None:
+        """Underline every visible hit; the selected one inverse."""
         sv = self.primary_scroll_view
         if not sv or not self.search_matches:
-            return screen
+            return
         offset = self.root.find_offset(sv) if hasattr(self.root, "find_offset") else None
         if offset is None:
-            return screen
-        top = sv.scroll_top
-        viewport_height = sv.viewport_height
-        result = list(screen)
+            return
+        top, viewport_height = sv.scroll_top, sv.viewport_height
         for i, m in enumerate(self.search_matches):
-            screen_row = offset + (m.row - top)
-            if m.row < top or m.row >= top + viewport_height:
-                continue  # scrolled off-screen this frame
-            if not (0 <= screen_row < len(result)):
-                continue
-            line = result[screen_row]
-            line_width = visible_width(line)
-            start_col = min(m.start_col, line_width)
-            end_col = min(m.end_col, line_width)
-            if end_col <= start_col:
-                continue
-            before = slice_by_column(line, 0, start_col, True)
-            hit = slice_by_column(line, start_col, end_col - start_col, True)
-            after = slice_by_column(line, end_col, max(0, line_width - end_col), True)
-            current = i == self.search_selected
-            style, reset = ("\x1b[7m", "\x1b[27m") if current else ("\x1b[4m", "\x1b[24m")
-            result[screen_row] = f"{before}{style}{hit}{reset}{after}"
-        return result
+            if top <= m.row < top + viewport_height:
+                attr = cells_.INVERSE if i == self.search_selected else cells_.UNDERLINE
+                grid.paint(m.start_col, offset + m.row - top, m.end_col - m.start_col, add=attr)
 
     # --- selection: text lookups over the last composited screen ------
     def _scroll_region(self):
@@ -550,8 +420,10 @@ class TuiAltScreen:
         return self._content_cache
 
     def _selection_source_line(self, row: int) -> str:
-        lines = self._content_lines() if self.selection_in_content else self.previous_screen
-        return lines[row] if 0 <= row < len(lines) else ""
+        if self.selection_in_content:
+            lines = self._content_lines()
+            return lines[row] if 0 <= row < len(lines) else ""
+        return self.previous_screen.row_text(row) if self.previous_screen else ""
 
     def autoscroll_tick(self) -> bool:
         """Called each frame; scroll and extend selection while drag is parked at edge. True if scrolled."""
@@ -637,51 +509,27 @@ class TuiAltScreen:
             col_end = min(end.col, line_width) if end.boundary else min(end.col + 1, line_width)
         return max(min_col, col_start), min(max_col, col_end)
 
-    def _selection_highlight(self, text: str) -> str:
-        result = "\x1b[7m"
-        i = 0
-        while i < len(text):
-            ansi = extract_ansi_code(text, i)
-            if not ansi:
-                result += text[i]
-                i += 1
-                continue
-            code, length = ansi
-            result += code
-            if code.endswith("m"):
-                result += "\x1b[7m"
-            i += length
-        return result + "\x1b[27m"
-
-    def apply_selection(self, screen: list[str]) -> list[str]:
+    def paint_selection(self, grid: Grid) -> None:
+        """Inverse the selected cells; content selections follow the scroll view and stay out of a side pane."""
         sel = self.get_selection_bounds()
         if not sel:
-            return screen
+            return
         start, end = sel
         region = self._scroll_region() if self.selection_in_content else None
         if self.selection_in_content and region is None:
-            return screen
-        max_col = (region[0].last_width or None) if region else None  # keep highlight out of a side pane
-
-        def transform(screen_row: int, line: str) -> str:
+            return
+        max_col = (region[0].last_width or None) if region else None
+        for screen_row in range(grid.height):
             row = screen_row
             if region:
                 sv, offset, height = region
                 if not offset <= screen_row < offset + height:
-                    return line
+                    continue
                 row = screen_row - offset + sv.scroll_top
-            if row < start.row or row > end.row:
-                return line
-            col_start, col_end = self._selection_columns(line, row, sel, max_col=max_col)
-            if col_end <= col_start:
-                return line
-            line_width = visible_width(line)
-            before = slice_by_column(line, 0, col_start, True)
-            selected = slice_by_column(line, col_start, col_end - col_start, True)
-            after = slice_by_column(line, col_end, max(0, line_width - col_end), True)
-            return f"{before}{self._selection_highlight(selected)}{after}"
-
-        return [transform(row, line) for row, line in enumerate(screen)]
+            if start.row <= row <= end.row:
+                line = grid.row_text(screen_row).rstrip()
+                col_start, col_end = self._selection_columns(line, row, sel, max_col=max_col)
+                grid.paint(col_start, screen_row, col_end - col_start, add=cells_.INVERSE)
 
     def copy_selection_to_clipboard(self) -> str | None:
         """Write selected text to clipboard; try pyperclip first, fall back to OSC 52."""
@@ -794,70 +642,40 @@ class TuiAltScreen:
         self.selection_anchor = rng[0] if rng else point
         self.selection_focus = rng[1] if rng else point
 
-    def extract_cursor_position(self, screen: list[str], height: int):
-        """Find and strip CURSOR_MARKER from bottom rows, return (row, col) or None."""
-        viewport_top = max(0, len(screen) - height)
-        for row in range(len(screen) - 1, viewport_top - 1, -1):
-            idx = screen[row].find(CURSOR_MARKER)
-            if idx != -1:
-                col = visible_width(screen[row][:idx])
-                screen[row] = screen[row][:idx] + screen[row][idx + len(CURSOR_MARKER):]
-                return row, col
-        return None
-
     def do_render(self) -> None:
+        """Compose the frame on a cell grid (layout, overlays, search, selection, flashes) and write only what changed."""
         width, height = self._terminal_size()
         width, height = max(1, width), max(1, height)
         self._content_cache = None
 
-        layout_lines = render_layout_frame(self.root, width, height)
-        screen = [strip_osc133_zone(line) for line in layout_lines]
+        lines = [strip_osc133_zone(line) for line in render_layout_frame(self.root, width, height)]
+        grid = Grid(width, height)
+        grid.blit((0, 0, width, height), lines[-height:])
         if self.search_query:
             self._refresh_search_matches(width)
-            screen = self.apply_search_highlights(screen)
-        screen = composite_overlays(screen, width, height, self.overlay_stack)
-        # Screen must be exactly height rows.
-        if len(screen) > height:
-            screen = screen[len(screen) - height:]
-        elif len(screen) < height:
-            screen = screen + [""] * (height - len(screen))
-        screen = self.apply_selection(screen)
-        screen = composite_flashes(screen, width, height, self.flashes)
-        cursor_pos = self.extract_cursor_position(screen, height)
-        screen = [clip_overwide_line(apply_line_resets(line), width) for line in screen]
+            self.paint_search_hits(grid)
+        for entry in sorted((e for e in self.overlay_stack if not e.hidden), key=lambda e: e.focus_order):
+            w, _, _, max_height = entry.layout(width, height)
+            overlay_lines = entry.component.render(w)[:max_height]
+            _, row, col, _ = entry.layout(width, height, len(overlay_lines))
+            entry.last_rect = (row, col, w, len(overlay_lines))
+            grid.blit((col, row, w, len(overlay_lines)), overlay_lines)
+        self.paint_selection(grid)
+        self.flashes.draw(grid)
 
-        # Evict Kitty images scrolled out of viewport; Kitty won't drop them automatically.
-        current_kitty_image_ids = extract_kitty_image_ids(screen)
-        evicted_kitty_image_ids = self._visible_kitty_image_ids - current_kitty_image_ids
-        self._visible_kitty_image_ids = current_kitty_image_ids
-
-        full_redraw = (
-            not self.previous_screen
-            or self.previous_width != width
-            or self.previous_height != height
-        )
-
-        buf = BEGIN_SYNCHRONIZED_OUTPUT
-        for evicted_id in evicted_kitty_image_ids:
-            buf += f"\x1b_Ga=d,d=I,i={evicted_id},q=2\x1b\\"
-        if full_redraw:
-            buf += "\x1b[2J"
-        for row in range(height):
-            changed = (
-                full_redraw
-                or row >= len(self.previous_screen)
-                or screen[row] != self.previous_screen[row]
-            )
-            if changed:
-                buf += f"\x1b[{row + 1};1H\x1b[2K{screen[row]}"
-        if cursor_pos:
-            buf += f"\x1b[{cursor_pos[0] + 1};{min(width, cursor_pos[1]) + 1}H\x1b[?25h"
+        # Kitty keeps a placement until told to drop it: evict ids that left the frame.
+        prev = self.previous_screen or None
+        buf = cells_.diff(prev, grid)
+        for evicted_id in self._visible_kitty_image_ids - grid.images:
+            buf = f"\x1b_Ga=d,d=I,i={evicted_id},q=2\x1b\\" + buf
+        self._visible_kitty_image_ids = grid.images
+        if grid.caret:
+            buf += f"\x1b[{grid.caret[1] + 1};{min(width, grid.caret[0]) + 1}H\x1b[?25h"
         else:
             buf += "\x1b[?25l"
-        buf += END_SYNCHRONIZED_OUTPUT
-
-        sys.stdout.write(buf)
+        sys.stdout.write(BEGIN_SYNCHRONIZED_OUTPUT + buf + END_SYNCHRONIZED_OUTPUT)
         sys.stdout.flush()
+        self.previous_screen = grid
 
-        self.previous_screen, self.previous_width, self.previous_height = screen, width, height
+
 

@@ -3,7 +3,8 @@
 from dataclasses import dataclass, field
 
 from micro_cc.tui_native.text_utils_ import slice_by_column, visible_width
-from micro_cc.tui_native.theme_ import default_theme, Theme
+from micro_cc.tui_native import cells_
+from micro_cc.tui_native.cells_ import Grid
 
 DEFAULT_MAX_VISIBLE = 8
 PRIMARY_COLUMN_GAP = 2
@@ -84,7 +85,6 @@ class OptionPanel:
         max_visible: int = DEFAULT_MAX_VISIBLE,
         primary_min: int = DEFAULT_PRIMARY_MIN,
         primary_max: int = DEFAULT_PRIMARY_MAX,
-        theme: Theme | None = None,
         max_desc_lines: int = MAX_DESC_LINES,
         max_title_lines: int | None = None,
     ):
@@ -100,7 +100,6 @@ class OptionPanel:
         self.max_visible = max(1, max_visible)
         self.primary_min = max(1, min(primary_min, primary_max))
         self.primary_max = max(1, max(primary_min, primary_max))
-        self.theme = theme  # None = the active color set, read at render
         self.max_desc_lines = max(1, max_desc_lines)
         self.max_title_lines = max_title_lines  # None = uncapped; overflow is ellipsized
         self._all_items: list[PanelItem] = []
@@ -238,34 +237,62 @@ class OptionPanel:
     def render(self, width: int) -> list[str]:
         if not self.is_open:
             return []
-        theme = self.theme or default_theme()
+        from micro_cc.utils import theme_store_
+        accent = cells_.style(fg=theme_store_.get("accent"), bold=True)  # cursor row
+        dim, ok = cells_.style(dim=True), cells_.style(fg=theme_store_.get("ok"))
+        g = Grid(width)  # grows a row per line drawn
+        y = 0
         # First title line bold, any further lines (after \n) dim detail.
-        wrapped = [
-            (n, w)
-            for n, para in enumerate(self.title.split("\n") if self.title else [])
-            for w in _wrap_text(para, max(1, width - 2))
-        ]
+        wrapped = [(n, w) for n, para in enumerate(self.title.split("\n") if self.title else [])
+                   for w in _wrap_text(para, max(1, width - 2))]
         cap = self.max_title_lines
         if cap and len(wrapped) > cap:
             n, last = wrapped[cap - 1]
             wrapped = wrapped[:cap - 1] + [(n, _wrap_text_capped(last + " …", max(1, width - 2), 1)[0])]
-        lines = [(theme.title if n == 0 else theme.description)(f" {w}") for n, w in wrapped]
+        for n, w in wrapped:
+            g.put(1, y, w, cells_.style(bold=True) if n == 0 else dim)
+            y += 1
         if not self.items:
-            return lines + [theme.no_match("  No matches")]
+            g.put(2, y, "No matches", cells_.style(dim=True, italic=True))
+            return g.to_lines()
 
         self._hit_rows = []
-        primary_width = self._primary_column_width()
+        primary = self._primary_column_width()
         start = max(0, min(self.selected_index - self.max_visible // 2, len(self.items) - self.max_visible))
         end = min(start + self.max_visible, len(self.items))
         for i in range(start, end):
-            item_lines = self._render_item(self.items[i], i == self.selected_index, width, primary_width, theme)
-            self._hit_rows.append((len(lines), len(lines) + len(item_lines) - 1, i))
-            lines.extend(item_lines)
+            item, selected = self.items[i], i == self.selected_index
+            top, s = y, accent if selected else 0
+            x = g.put(0, y, "\u258c " if selected else "  ", s)
+            if self.multi:
+                x = g.put(x, y, "[x] " if item.value in self.checked else "[ ] ", s or ok)
+            label = item.label
+            if item.choices:  # chosen value in its own column; same width selected or not, so nothing jitters
+                chosen = f"\u2039 {item.chosen} \u203a" if selected else f"  {item.chosen}  "
+                label += " " * max(PRIMARY_COLUMN_GAP, primary - visible_width(label)) + chosen
+            desc = " ".join(item.description.split())
+            col_w = max(1, min(primary, width - x - 4))
+            if desc and width > 40 and visible_width(label) <= col_w and visible_width(desc) <= width - x - col_w - PRIMARY_COLUMN_GAP:
+                g.put(x, y, label, s)  # two columns: label, then description at the column edge
+                g.put(x + max(visible_width(label) + 1, col_w), y, desc, s or dim)
+                y += 1
+            elif desc:  # narrow, or two columns didn't fit: label, then the description wrapped under it
+                g.put(x, y, label, s)
+                y += 1
+                for w in _wrap_text_capped(desc, max(1, width - x), self.max_desc_lines):
+                    g.put(x, y, w, s or dim)
+                    y += 1
+            else:
+                for w in _wrap_text(label, max(1, width - x)):
+                    g.put(x, y, w, s)
+                    y += 1
+            self._hit_rows.append((top, y - 1, i))
 
         tallest = max(len(it.preview) for it in self.items)
         if tallest:  # the cursor item's canvas, padded to the tallest so the panel doesn't jump
-            sel = self.get_selected_item()
-            lines.extend(sel.preview + [""] * (tallest - len(sel.preview)))
+            preview = self.get_selected_item().preview
+            g.blit((0, y, width, tallest), preview + [""] * (tallest - len(preview)))
+            y += tallest
         hints = ["up/down move", "enter select", "esc cancel"]
         if self.multi:
             hints.insert(1, "space toggle")
@@ -275,43 +302,9 @@ class OptionPanel:
             hints.insert(1, "left/right change")
         if start > 0 or end < len(self.items):
             hints.append(f"{self.selected_index + 1}/{len(self.items)}")
-        lines.append(theme.scroll_info(_truncate("  " + " · ".join(hints), width)))
-        return lines
+        g.put(0, y, _truncate("  " + " · ".join(hints), width), dim)
+        return g.to_lines()
 
     def _primary_column_width(self) -> int:
         widest = max((visible_width(it.label) + PRIMARY_COLUMN_GAP for it in self.items), default=0)
         return max(self.primary_min, min(widest, self.primary_max))
-
-    def _render_item(self, item: PanelItem, is_selected: bool, width: int, primary_width: int, theme : Theme) -> list[str]:
-        """Render item as 1+ lines; try two-column layout, fall back to wrapped description."""
-        prefix = "\u258c " if is_selected else "  "
-        if self.multi:
-            box = "[x] " if item.value in self.checked else "[ ] "
-            prefix += box if is_selected else theme.checked(box)  # selected row is one style span
-        prefix_w = visible_width(prefix)
-        indent = " " * prefix_w
-        desc = " ".join(item.description.split()) if item.description else ""
-        if item.choices:
-            chosen = f"\u2039 {item.chosen} \u203a" if is_selected else f"  {item.chosen}  "  # same width: no jitter
-            pad = " " * max(PRIMARY_COLUMN_GAP, primary_width - visible_width(item.label))
-            item = PanelItem(item.value, f"{item.label}{pad}{chosen}", item.description)
-        style = theme.selected_text if is_selected else (lambda s: s)
-
-        if desc:
-            if width > 40:
-                col_w = max(1, min(primary_width, width - prefix_w - 4))
-                spacing = " " * PRIMARY_COLUMN_GAP
-                desc_w = width - prefix_w - col_w - len(spacing)
-                if visible_width(item.label) <= col_w and visible_width(desc) <= desc_w:
-                    pad = " " * max(1, col_w - visible_width(item.label))
-                    if is_selected:
-                        return [style(f"{prefix}{item.label}{pad}{desc}")]
-                    return [f"{prefix}{item.label}{pad}{theme.description(desc)}"]
-            # Narrow width or two-column didn't fit: show label then wrapped description below.
-            lines = [style(f"{prefix}{item.label}")]
-            for wline in _wrap_text_capped(desc, max(1, width - prefix_w), self.max_desc_lines):
-                lines.append(style(f"{indent}{wline}") if is_selected else f"{indent}{theme.description(wline)}")
-            return lines
-
-        wrapped = _wrap_text(item.label, max(1, width - prefix_w))
-        return [style(f"{prefix}{wrapped[0]}")] + [style(f"{indent}{w}") for w in wrapped[1:]]

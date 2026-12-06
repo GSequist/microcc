@@ -9,7 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_mods import ModsCase  # noqa: E402  (also puts src/ on the path and isolates HOME)
 from micro_cc import mods_  # noqa: E402
-from micro_cc.tui_native import pane_  # noqa: E402
+from micro_cc.tui_native import cells_, pane_  # noqa: E402
+from micro_cc.tui_native.cells_ import Grid  # noqa: E402
 from micro_cc.tui_native.alt_screen_ import SelectionPoint, TuiAltScreen  # noqa: E402
 from micro_cc.tui_native.scroll_view_ import ScrollView  # noqa: E402
 from micro_cc.tui_native.stack_ import HSplit, VStack  # noqa: E402
@@ -149,7 +150,7 @@ class TestLayout(PaneCase):
         self.assertEqual([strip_terminal_sequences(l).strip()[-6:] for l in lines], ["a a a…", "second"])
 
     def test_kitty_image_survives_beside_pane(self):
-        from micro_cc.tui_native.alt_screen_ import extract_kitty_image_ids
+        from micro_cc.tui_native.cells_ import kitty_ids
         from micro_cc.tui_native.detect_images_ import encode_kitty
         seq = encode_kitty("A" * 9000, 20, 3, 77)  # chunked transmit
         class Img:
@@ -160,7 +161,7 @@ class TestLayout(PaneCase):
         self.app.main_split.left = ScrollView(Img(), follow="end", primary=True)
         self.assertTrue(pane_.open_pane(self.app, "p"))
         lines = frame(self.app)
-        self.assertEqual(extract_kitty_image_ids(lines), {77})
+        self.assertEqual(set().union(*map(kitty_ids, lines)), {77})
         self.assertTrue(lines[1].startswith(seq))  # placed at column 0, whole transmit kept
         self.assertIn("│", strip_terminal_sequences(lines[1]))  # pane still stitched on the image row
 
@@ -201,8 +202,11 @@ class TestVertical(PaneCase):
         tui = self.app.tui
         tui.set_search_query("row1 ")
         tui._refresh_search_matches(W)
-        lit = tui.apply_search_highlights(screen)
-        self.assertEqual([i for i, l in enumerate(lit) if l != screen[i]], [7])
+        grid = Grid(W, H)
+        grid.blit((0, 0, W, H), screen)
+        before = [list(r) for r in grid.st]
+        tui.paint_search_hits(grid)
+        self.assertEqual([i for i, r in enumerate(grid.st) if r != before[i]], [7])
         self.assertEqual(tui._scroll_region()[1], 6)
 
     def test_too_short_collapses_and_reopens(self):
@@ -365,9 +369,12 @@ class TestSearchSelection(PaneCase):
         tui = self.app.tui
         tui.selection_in_content = True
         tui.selection_anchor, tui.selection_focus = SelectionPoint(0, 0), SelectionPoint(3, 4)
-        out = tui.apply_selection(screen)
-        mid = out[1]
-        self.assertNotIn("\x1b[7m", mid[mid.index("│"):])  # highlight stops before the pane
+        grid = Grid(W, H)
+        grid.blit((0, 0, W, H), screen)
+        tui.paint_selection(grid)
+        inverse = [bool(cells_._STYLES[sid][2] & cells_.INVERSE) for sid in grid.st[1]]
+        bar = grid.row_text(1).index("│")
+        self.assertTrue(inverse[0] and not any(inverse[bar:]))  # highlight stops before the pane
         region = tui._scroll_region()
         self.assertEqual(tui._content_point(region, SelectionPoint(2, W - 1)).col, lw - 1)
 
