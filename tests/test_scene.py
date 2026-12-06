@@ -138,6 +138,32 @@ class SceneTests(unittest.TestCase):
         self.assertFalse(renderers_.animating(b))
         self.assertIn("paused", "".join(rb.render(40)))
 
+    def test_playing_scene_pauses_out_of_view_and_resumes(self):
+        from micro_cc.tui_native.message_row_ import RichStatic
+        from micro_cc.tui_native.scroll_view_ import ScrollView
+        from micro_cc.tui_native.stack_ import VStack
+        msg = {"type": "tool_call", "name": "scene_", "id": "pv", "result": "Scene playing", "expanded": False,
+               "input": {"code": "def frame(c, t):\n    c.set(0, 0, '#ffffff')\n", "rows": 4, "seconds": 60}}
+        stack = VStack()
+        stack.add(RichStatic("\n".join(["filler"] * 30)))
+        row = MessageRow(msg)
+        stack.add(row)
+        sv, grid = ScrollView(stack), Grid(40, 10)
+        sv.draw(grid, (0, 0, 40, 10))  # the scene starts below the fold: it starts playing, then pauses unseen
+        self.assertIsNone(renderers_._PLAYING["key"])
+        self.assertFalse(renderers_.animating(msg))
+        self.assertNotIn("frames ", "".join(row.render(40)))  # paused: no stats line
+        sv.scroll_to(sv.max_scroll_top)
+        sv.draw(grid, (0, 0, 40, 10))  # scrolled to it: it resumes
+        self.assertEqual(renderers_._PLAYING["key"], "pv")
+        self.assertTrue(renderers_.animating(msg))
+        cells_.frame_no += 1
+        self.assertRegex("".join(row.render(40)), r"frames \d+ · \d+/s")  # playing: stats line
+        sv.scroll_to(0)
+        sv.draw(grid, (0, 0, 40, 10))  # scrolled away again: paused, time kept
+        self.assertIsNone(renderers_._PLAYING["key"])
+        self.assertIn("pv", renderers_._PLAYING["paused"])
+
     def test_numpy_allowed_other_imports_refused(self):
         frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
         scenes.run_frame(frame, scenes.Canvas(4, 2, "blocks"), 0.0)

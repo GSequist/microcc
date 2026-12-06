@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.149": [
+        "A playing scene pauses while it's scrolled out of view and carries on when you scroll back; each scene shows its frame count and rate",
+    ],
     "0.2.148": [
         "Ask for a live animation or a small game: scenes are programs drawn in braille, dither or ascii every frame, in any terminal; interactive ones play when you click them",
         "Pictures in the terminal: ask for a drawing (SVG, can animate) or show an image or gif, all drawn in the terminal's own characters",

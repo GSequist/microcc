@@ -161,7 +161,7 @@ def any_animating() -> bool:
     return any(now - born < length for key, (born, length) in _SHOWN.items() if key not in scenes or key == playing)
 
 
-_PLAYING: dict = {"key": None, "paused": {}, "scenes": set()}  # the one scene that plays; paused key -> its t
+_PLAYING: dict = {"key": None, "paused": {}, "scenes": set(), "away": None}  # the one scene that plays; paused key -> its t; away = scrolled out while playing
 _STALE: set = set()  # scene rows whose cached picture is out of date (just paused or resumed)
 
 
@@ -188,6 +188,27 @@ def _play(key, now: float) -> None:
     if key in _PLAYING["paused"]:
         _SHOWN[key] = (now - _PLAYING["paused"].pop(key), _SHOWN[key][1])  # carry on from where it stopped
     _STALE.add(key)
+
+
+def scenes_in_view(entries: list, offsets: list[int], sizes: list[int], top: int, end: int) -> None:
+    """Scroll view calls this every frame: the playing scene pauses when scrolled out of view and resumes on return."""
+    on = set()
+    for e, off, size in zip(entries, offsets, sizes):
+        msg = getattr(e.component, "_msg", None)
+        if msg and msg.get("name") == "scene_" and off < end and off + size > top:
+            on.add(msg.get("id") or id(msg))
+    cur, now = _PLAYING["key"], time.monotonic()
+    if cur is not None and cur in _SHOWN and cur not in on:
+        born, length = _SHOWN[cur]
+        if now - born < length:  # a finished scene has nothing to pause
+            _PLAYING["paused"][cur] = now - born
+            _PLAYING["key"], _PLAYING["away"] = None, cur
+            _STALE.add(cur)
+            if _FOCUS["key"] == cur:
+                _FOCUS["key"] = None
+    elif cur is None and _PLAYING["away"] in on:
+        _play(_PLAYING["away"], now)  # carries on from where it stopped
+        _PLAYING["away"] = None
 
 
 class _Chart:
@@ -309,7 +330,7 @@ def scene_lines(msg: dict, width: int) -> list[str]:
         if len(_SCENES) > 16:
             _SCENES.clear()
         st = _SCENES[sk] = {"canvas": scene_.Canvas(cols, rows, inp.get("mode") or "braille"), "lines": [],
-                            "error": "", "strikes": 0}
+                            "error": "", "strikes": 0, "frames": 0}
         try:
             st["frame"] = scene_.compile_frame(inp["code"])
             scene_.run_setup(st["frame"], st["canvas"])  # the program builds its world once, before frame one
@@ -340,6 +361,7 @@ def scene_lines(msg: dict, width: int) -> list[str]:
     if st["frame"] and not st["error"]:
         try:
             scene_.run_frame(st["frame"], st["canvas"], t)
+            st["frames"] += 1
             g = Grid(cols)
             if inp.get("title"):
                 g.put(0, 0, inp["title"], cells_.style(bold=True))
@@ -356,7 +378,9 @@ def scene_lines(msg: dict, width: int) -> list[str]:
     if not note and interactive and t < seconds:
         note = ["\x1b[2;3mplaying: keys go to the scene · esc or a click elsewhere to stop\x1b[0m" if _FOCUS["key"] == key
                 else "\x1b[2;3mclick the scene to play\x1b[0m"]
-    return [""] + st["lines"] + note + [""]
+    rate = st["frames"] / max(t, 0.001)
+    stats = [f"\x1b[2;3mframes {st['frames']} · {rate:.0f}/s\x1b[0m"]
+    return [""] + st["lines"] + note + stats + [""]
 
 
 class _Canvas:

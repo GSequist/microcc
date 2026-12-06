@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from micro_cc.tui_native.renderers_ import scenes_in_view
 
 
 @dataclass
@@ -61,6 +62,9 @@ class ScrollView:
     def draw(self, grid, rect) -> None:
         """Paint the visible window of the content into rect."""
         grid.blit(rect, self.get_scrolled_lines(self.render(rect[2]), rect[3]))
+        if hasattr(self.child, "entries"):  # a playing scene scrolled out of view pauses until it returns
+            scenes_in_view(self.child.entries, self.child.last_offsets, self.child.last_sizes,
+                           self._scroll_top, self._scroll_top + self._viewport_height)
 
     # --- the windowing hook VStack looks for -----------------------------
     def get_scrolled_lines(self, full_lines: list[str], viewport_height: int) -> list[str]:
