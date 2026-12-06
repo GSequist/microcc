@@ -21,6 +21,19 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
       c.background(color)     paint every cell, so it looks right in light and dark terminals
       c.pressed, c.held(key)  interactive=True: keys since the last frame / whether a key is down ("up", "down",
                               "left", "right", "space", "enter", letters); the user clicks the scene to give it the keys
+      c.sprite(x, y, art, palette, scale=1, flip=False)   pixel art from text: art = "..rr..\n.rRRr." with
+                              palette {"r": "#c03040", "R": "#ff6070"}; other characters are see-through; swap art
+                              strings over time for a walk cycle; flip to face left. Also icons, markers, logos.
+      3D kit                  c.camera(eye, target, fov=50) then c.box(at, size, color, rot=(rx, ry, rz)),
+                              c.sphere(at, r, color), c.cylinder(a, b, r, color, r2=None) (r2: taper; 0 = cone),
+                              c.cone(base, tip, r, color), c.tri(a, b, c, color), c.mesh(verts, faces, color, at, rot):
+                              world units, y up, depth-tested, lit by c.light (direction) with c.ambient (0..1; set 1
+                              for things that glow). c.project(p) -> (x, y, depth) to place 2D marks on 3D points.
+                              Build figures from parts (cone robe, sphere head, cylinder limbs you rotate with t), or
+                              3D bars, buildings, a floor plan, a molecule.
+      c.material(id, glyphs)  ascii mode: give drawing calls mat=id (all of the above accept it) and those cells pick
+                              characters from glyphs, dim to bright: robe "zZsSN", hat "-=oO@", road "<>+=", water
+                              "~=≈", fire "+*%@". This woven, per-material glyph texture is the ascii-game look.
 
     Art direction for games and characters (this is what makes it beautiful): minimal. The world is quiet: a near
     black background with a sparse, very dim glyph texture (c.text(..., under=True), e.g. ". ' + : ~" every 2-3 cells,
@@ -28,7 +41,9 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
     single glyphs (a window "▪", a lamp "*"). The bang is what moves: the player, creatures, sparks, particles, drawn
     bright and dense in pixels with small animation (swinging legs, a bobbing head, a lantern with orbiting sparks).
     Two or three dim colors for the world, one or two vivid ones for what matters. No large filled surfaces, no
-    busy textures. braille mode suits this best.
+    busy textures. braille suits line-drawn worlds; for a lit 3D figure use ascii with materials: build it with the
+    3D kit, give each part a glyph alphabet, and set it on a dim glyph field (c.text(..., under=True)) that warms
+    near its light.
     Modes: braille = sharp dots and lines, one color per cell (first dot set wins: draw what matters first). dither
     = a lit picture shaded by dot density (landscapes, lit 3D). blocks = any color per pixel (fills, sprites, pixel
     art). ascii = an ascii shader of a lit picture: fills by brightness, outlines edges. Keep frames under ~20 ms;
@@ -48,7 +63,7 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
         mode: "braille" (dots and lines), "dither" (lit scenes), "blocks" (color pixels) or "ascii" (ascii shader).
         seconds: how long it plays (1-120, or up to 900 when interactive); then it rests on the last frame.
         title: short heading shown above it.
-        interactive: the user can click it to steer it with the keyboard (esc gives the keys back): for games.
+        interactive: the user can click it to steer it with the keyboard (esc gives the keys back): for games or interactive charts/diagrams/other.
     """
     if mode not in ("braille", "blocks", "ascii", "dither"):
         return 'Error: mode is "braille", "blocks", "ascii" or "dither"'

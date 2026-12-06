@@ -84,6 +84,37 @@ class SceneTests(unittest.TestCase):
                "input": {"code": "def setup(c):\n    while True:\n        pass\ndef frame(c, t):\n    pass\n", "rows": 4}}
         self.assertIn("setup took over 3 s", "".join(MessageRow(msg).render(40)))
 
+    def test_sprite_draws_pixel_art_and_flips(self):
+        c = scenes.Canvas(4, 1, "blocks")  # 4 x 2 pixels
+        c.sprite(0, 0, "r..\n.R.", {"r": "#ff0000", "R": "#00ff00"})
+        self.assertEqual((c.get(0, 0), c.get(1, 0), c.get(1, 1)), (0xFF0000, -1, 0x00FF00))
+        c.clear()
+        c.sprite(0, 0, "r..", {"r": "#ff0000"}, flip=True)
+        self.assertEqual((c.get(0, 0), c.get(2, 0)), (-1, 0xFF0000))
+
+    def test_3d_kit_depth_tests_and_lights(self):
+        c = scenes.Canvas(40, 20, "blocks")
+        c.camera((0, 0, -5), (0, 0, 0), fov=60)
+        c.box((0, 0, 1), (1.6, 1.6, 0.2), "#ff0000")   # far
+        c.box((0, 0, 0), (0.6, 0.6, 0.2), "#00ff00")   # near, in front of it
+        mid = c.get(c.width // 2, c.height // 2)
+        self.assertGreater((mid >> 8) & 255, 0)         # the near green box wins the depth test
+        self.assertEqual(mid >> 16, 0)
+        self.assertGreater(c.get(c.width // 2 - 4, c.height // 2) >> 16, 0)  # the red one shows around it
+        x, y, depth = c.project((0, 0, 0))
+        self.assertAlmostEqual(x, c.width / 2, delta=1)
+        self.assertGreater(depth, 0)
+        self.assertGreater(c.project((1, 0, 0))[0], x)  # +x is screen-right, +y is up
+        self.assertLess(c.project((0, 1, 0))[1], y)
+
+    def test_materials_texture_ascii_cells(self):
+        c = scenes.Canvas(6, 2, "ascii")
+        c.material(7, "zZN")
+        c.rect(0, 0, 12, 8, (230, 230, 230), mat=7)
+        g = Grid(6, 2)
+        c.to_grid(g, 0, 0)
+        self.assertTrue(set(g.ch[0]) <= set("zZN"))
+
     def test_numpy_allowed_other_imports_refused(self):
         frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
         scenes.run_frame(frame, scenes.Canvas(4, 2, "blocks"), 0.0)
