@@ -39,17 +39,16 @@ SEASONS: dict[str, Season] = {
 }
 _MONTH_SEASON = {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring",
                  6: "summer", 7: "summer", 8: "summer"}
-ALIASES = {"cosmos": "warp+torus"}
 
 
 def layers(setting) -> list[str]:
-    """settings `banner_season` -> layer names: "auto" (season by month), "off", a name, "a+b", an alias or a list."""
+    """settings `banner_season` -> layer names: "auto" (season by month), "off", a name, "a+b" or a list."""
     if setting == "off" or setting == []:
         return []
     if setting in (None, "", "auto"):
         return [_MONTH_SEASON.get(time.localtime().tm_mon, "autumn")]
     names = setting if isinstance(setting, list) else str(setting).split("+")
-    return [n for name in names for n in ALIASES.get(name.strip(), name.strip()).split("+") if n]
+    return [n.strip() for n in names if n.strip()]
 
 
 _SHADES: dict[tuple[str, str, int, bool], str] = {}  # quantized light -> hex, so a scene creates a bounded set of styles
@@ -152,9 +151,95 @@ def torus(g, px, e) -> None:
                 px[sy][sx] = shade(e["bg"], e["hue"], 0.12 + 0.88 * max(0.0, lum) / 1.42, white=True)
 
 
+# The m of the logo as a creature: '#' body, 'o' eye, '.' empty. 13 x 8 pixels, facing right.
+_M = ["..###...###..",
+      ".#####.#####.",
+      "#############",
+      "######o###o##",
+      "#############",
+      "##...###...##",
+      "##...###...##",
+      "##...###...##"]
+
+
+def hop(g, px, e) -> None:
+    """The logo's m as a mascot: hops across the free space with squash and stretch, blinks, kicks up dust,
+    and every fifth hop leaps high and throws sparkles."""
+    x0, _, fw, _ = e["free"]
+    if fw < 18:
+        return
+    st, PH, t, dt = e["state"], 2 * e["rows"], e["t"], e["dt"]
+    period, ground = 0.95, PH - 3
+    if "x" not in st:
+        st.update(x=x0 + fw / 2, dir=1, hop=-1, dust=[], sparks=[])
+    n, p = int(t / period), (t % period) / period  # hop number, phase within it
+    big = n % 5 == 4
+    if n != st["hop"]:  # a new hop: the last one just landed
+        if st["hop"] >= 0:
+            st["dust"] += [[st["x"], ground, d * random.uniform(6, 14), random.uniform(-6, -2), 0.0] for d in (-1, -1, 1, 1)]
+        st["hop"] = n
+
+    # Squash before take-off and on landing, stretch rising, round at the top.
+    if p < 0.18:
+        sy, lift = 1 - 0.3 * math.sin(p / 0.18 * math.pi), 0.0
+    elif p > 0.86:
+        sy, lift = 1 - 0.22 * math.sin((p - 0.86) / 0.14 * math.pi), 0.0
+    else:
+        q = (p - 0.18) / 0.68
+        sy = 1 + 0.18 * math.cos(q * math.pi)
+        lift = 4 * q * (1 - q) * (PH * 0.55 if big else PH * 0.28)
+        lo, hi = x0 + 8, x0 + fw - 8
+        st["x"] += st["dir"] * fw * 0.32 * dt / (0.68 * period)
+        if not lo <= st["x"] <= hi:
+            st["x"], st["dir"] = max(lo, min(hi, st["x"])), -st["dir"]
+        if big and abs(q - 0.5) < 0.04 and len(st["sparks"]) < 12:
+            st["sparks"] += [[st["x"], ground - lift - 9, math.cos(a) * 18, math.sin(a) * 12, 0.0]
+                             for a in (i * math.tau / 6 + q for i in range(6))]
+    sx = 1 / sy
+
+    hue, bg = e["hue"], e["bg"]
+    body = [_mix(hue, "#ffffff", 0.3), _mix(hue, "#ffffff", 0.15), hue, hue, hue] + [_mix(hue, bg, 0.3)] * 3
+    eye = _mix(bg, "#000000", 0.5) if (t % 3.7) > 0.12 else None  # blink now and then
+    w, h = max(1, round(13 * sx)), max(1, round(8 * sy))
+    left, top = int(st["x"] - w / 2), int(ground - lift - h)
+
+    shadow = max(3, int(w * (1 - lift / PH)))  # shrinks as it rises
+    for c in range(int(st["x"] - shadow / 2), int(st["x"] + shadow / 2)):
+        if 0 <= c < len(px[0]) and 0 <= ground + 1 < PH:
+            px[ground + 1][c] = _mix(bg, e["fg"], 0.18)
+    for r in range(h):
+        row = _M[min(7, int(r / sy))]
+        for c in range(w):
+            k = min(12, int(c / sx))
+            ch = row[k if st["dir"] > 0 else 12 - k]
+            X, Y = left + c, top + r
+            if ch != "." and 0 <= X < len(px[0]) and 0 <= Y < PH:
+                px[Y][X] = (eye or body[min(7, int(r / sy))]) if ch == "o" else body[min(7, int(r / sy))]
+
+    for kind, life in (("dust", 0.35), ("sparks", 0.8)):
+        alive = []
+        for d in st[kind]:
+            d[4] += dt
+            if d[4] >= life:
+                continue
+            d[0] += d[2] * dt
+            d[1] += d[3] * dt
+            d[3] += 30 * dt if kind == "sparks" else 0
+            fade = 1 - d[4] / life
+            if kind == "dust":
+                X, Y = int(d[0]), int(d[1])
+                if 0 <= X < len(px[0]) and 0 <= Y < PH:
+                    px[Y][X] = _mix(bg, e["fg"], 0.65 * fade)
+            else:
+                g.put(int(d[0]), int(d[1]) // 2, "✦" if fade > 0.5 else "·", cells_.style(fg=_mix(bg, random.choice(e["colors"]), fade)))
+            alive.append(d)
+        st[kind] = alive
+
+
 # name -> (scene, frames per second it wants)
 SCENES = {
     **{name: ((lambda g, px, e, s=s: particles(g, px, e, s)), 10) for name, s in SEASONS.items()},
     "warp": (warp, 30),
     "torus": (torus, 30),
+    "hop": (hop, 30),
 }

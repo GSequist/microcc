@@ -191,7 +191,7 @@ async def amain() -> None:
     app.terminal.start(on_input, app._on_terminal_resize)
     loop.add_reader(sys.stdin.fileno(), app._on_stdin_readable)
     render = asyncio.create_task(app._render_loop())
-    banner = asyncio.create_task(app._banner_fx_loop())  # tagline typing, particles, cosmos
+    banner = asyncio.create_task(app._banner_fx_loop())  # tagline typing and scene layers
     app.request_render()
     try:
         while app._running:

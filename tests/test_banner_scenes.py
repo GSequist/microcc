@@ -44,21 +44,21 @@ def frames(b, n=3):
 class SceneTests(ModsCase):
     def test_setting_parses_to_layers(self):
         self.assertEqual(banner_scenes_.layers("off"), [])
-        self.assertEqual(banner_scenes_.layers("cosmos"), ["warp", "torus"])
+        self.assertEqual(banner_scenes_.layers("warp+torus"), ["warp", "torus"])
         self.assertEqual(banner_scenes_.layers("winter+torus"), ["winter", "torus"])
-        self.assertEqual(banner_scenes_.layers(["spring", "cosmos"]), ["spring", "warp", "torus"])
+        self.assertEqual(banner_scenes_.layers(["spring", "hop"]), ["spring", "hop"])
         self.assertEqual(len(banner_scenes_.layers("auto")), 1)
 
     def test_every_stack_keeps_the_logo_and_moves(self):
         base = text_of(make("off").render(W))
-        for setting in ("winter", "summer", "cosmos", "autumn+torus"):
+        for setting in ("winter", "summer", "warp+torus", "hop", "autumn+hop"):
             shots = frames(make(setting))
             for row_base, row_scene in zip(base, text_of(shots[-1])):
                 for a, b in zip(row_base, row_scene):
                     if a != " ":
                         self.assertEqual(a, b, setting)  # every logo/tagline glyph survives
             self.assertNotEqual(shots[0], shots[-1], setting)
-        self.assertAlmostEqual(make("cosmos").frame_s, 1 / 30)
+        self.assertAlmostEqual(make("hop").frame_s, 1 / 30)
         self.assertAlmostEqual(make("winter").frame_s, 0.1)
 
     def test_mod_scene_layers_in(self):
@@ -76,7 +76,7 @@ class SceneTests(ModsCase):
             mods_._check("banner_scene", {})  # needs name=
 
     def test_frame_is_cheap(self):
-        b = make("cosmos")
+        b = make("warp+torus+hop")
         b.render(W)
         t = time.perf_counter()
         for _ in range(10):
