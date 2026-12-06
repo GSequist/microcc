@@ -39,6 +39,36 @@ class SceneTests(unittest.TestCase):
         c.to_grid(g, 0, 0)
         self.assertEqual(g.ch[0], ["▀"])
 
+    def test_ascii_picks_glyphs_by_coverage_and_brightness(self):
+        c = scenes.Canvas(3, 1, "ascii")
+        c.px[:, 0:2] = c.pack(255, 255, 255)  # cell 0: fully lit, white -> densest glyph
+        c.px[0, 2] = c.pack(255, 255, 255)    # cell 1: one dot of eight -> a sparse glyph
+        g = Grid(3, 1)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(g.ch[0][0], scenes.RAMP[-1])
+        self.assertIn(g.ch[0][1], scenes.RAMP[1:4])
+        self.assertEqual(g.ch[0][2], " ")
+
+    def test_numpy_allowed_other_imports_refused(self):
+        frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
+        scenes.run_frame(frame, scenes.Canvas(4, 2, "blocks"), 0.0)
+        self.assertIn("can't import os", scene_("def frame(c, t):\n    import os\n"))
+
+    def test_held_keys_and_keyboard_focus(self):
+        c = scenes.Canvas(4, 2)
+        c._now, c._recent = 1.0, {"left": 0.9}
+        self.assertTrue(c.held("left"))
+        self.assertFalse(c.held("right"))
+        game = {"type": "tool_call", "name": "scene_", "id": "g1", "result": "Scene playing", "expanded": False,
+                "input": {"code": "def frame(c, t):\n    c.text(0, 0, ','.join(c.pressed) or '-')\n", "rows": 4,
+                          "seconds": 60, "interactive": True}}
+        row = MessageRow(game)
+        row.render(40)
+        self.assertTrue(renderers_.scene_route_key("left"))  # the game has the keyboard
+        self.assertIn("left", "".join(row.render(40)))         # and its next frame sees the key
+        self.assertTrue(renderers_.scene_route_key("escape"))  # esc hands it back...
+        self.assertFalse(renderers_.scene_route_key("a"))      # ...so keys go to the prompt again
+
     def test_tool_runs_frames_and_reports_errors(self):
         self.assertIn("Scene playing", scene_(WAVE, rows=8))
         self.assertIn("define frame", scene_("x = 1"))

@@ -3,22 +3,30 @@ import time
 from micro_cc.utils import scene_ as scenes
 
 
-def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, title: str = "") -> str:
-    """Play a live animation for the user right in the terminal, in any terminal: you write a frame program, it runs
-    every frame (about 30 fps) for `seconds` and is drawn with braille dots or block pixels. No images: maths per
-    frame, like a demoscene. Use it for anything that moves: simulations, physics, data flowing, a ridgeline of
-    latency, fireworks, an explanation that unfolds. For a still picture use canvas_ instead.
+def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, title: str = "",
+           interactive: bool = False) -> str:
+    """Play a live animation or a small game for the user right in the terminal, in any terminal: you write a frame
+    program, it runs every frame (about 30 fps) and is drawn with braille dots, block pixels or ascii characters.
+    No images: maths per frame, like a demoscene. Use it for anything that moves or plays: simulations, physics,
+    data flowing, fireworks, an ascii-shaded 3D scene, a game the user steers. For a still picture use canvas_.
 
-    code defines frame(c, t): draw one frame on canvas c at t seconds (t grows from 0). Derive everything from t
-    (positions, phases, colors), keep state in module globals only if you must. math and random are there; no imports.
-      c.width, c.height     pixels across / down (braille: 2 x 4 a cell; blocks: 1 x 2 a cell)
-      c.set(x, y, color)    c.get(x, y)    c.line(x0, y0, x1, y1, color)
-      c.rect(x, y, w, h, color)    c.circle(cx, cy, r, color)    c.clear(color=None)
-      c.background(color)   paint every cell, so it looks right in light and dark terminals
+    code defines frame(c, t): draw one frame on canvas c at t seconds (t grows from 0). Derive motion from t; keep
+    game state in module globals. math, random and np (numpy) are there; no imports.
+      c.width, c.height       pixels across / down (braille and ascii: 2 x 4 a cell; blocks: 1 x 2 a cell)
+      c.set(x, y, color)  c.get(x, y)  c.line(x0, y0, x1, y1, color)  c.rect(x, y, w, h, color)
+      c.circle(cx, cy, r, color)  c.clear(color=None)
+      c.px                    the pixels as an int32 numpy array [height, width] of 0xrrggbb, -1 = empty: for
+                              per-pixel work write it whole, e.g. c.px[:] = c.pack(r, g, b) with r, g, b arrays
+                              from np.mgrid (shaders, raymarching, iso tiles); a pure-Python loop per pixel is too slow
+      c.pack(r, g, b)         channel arrays 0..255 -> packed colors for c.px
+      c.background(color)     paint every cell, so it looks right in light and dark terminals
       c.text(col, row, s, color, bold=False)   crisp text in cell coordinates, over the pixels
-    Colors: '#rrggbb', (r, g, b) or 0xrrggbb. braille gives one color per cell (the first dot set wins): sharp
-    lines and curves, so draw near things first or keep a per-column horizon. blocks give any color per pixel:
-    fills, gradients, sprites. Keep a frame under ~20 ms: tens of thousands of set() calls at most.
+      c.pressed, c.held(key)  interactive=True only: keys pressed since the last frame, and whether a key is down
+                              (names like "up", "down", "left", "right", "space", "enter", "w", "a", "s", "d")
+    Modes: braille = sharp lines, one color per cell (the first dot set wins: draw near things first). blocks = any
+    color per pixel: fills, gradients, sprites. ascii = each cell's 2 x 4 pixels become a character from
+    " .,:;-~=+*xX#%@" by how much is lit and how bright, in their average color: the ascii-shader look; shade with
+    light (darker = sparser characters) and draw dense pixels. Keep a frame under ~20 ms.
 
     Example (a sine wave scrolling under a title):
         def frame(c, t):
@@ -30,18 +38,21 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
 
     Args:
         code: Python source defining frame(c, t).
-        rows: terminal rows tall (4-40).
-        mode: "braille" (sharp lines) or "blocks" (color fills).
-        seconds: how long it plays (1-120); then it rests on the last frame.
+        rows: terminal rows tall (4-60).
+        mode: "braille" (sharp lines), "blocks" (color fills) or "ascii" (ascii-shaded).
+        seconds: how long it plays (1-120, or up to 900 when interactive); then it rests on the last frame.
         title: short heading shown above it.
+        interactive: the scene takes the keyboard while it plays (esc gives it back): for games.
     """
-    if mode not in ("braille", "blocks"):
-        return 'Error: mode is "braille" or "blocks"'
+    if mode not in ("braille", "blocks", "ascii"):
+        return 'Error: mode is "braille", "blocks" or "ascii"'
     try:
         frame = scenes.compile_frame(code)
-        canvas = scenes.Canvas(100, max(4, min(40, rows)), mode)
+        canvas = scenes.Canvas(100, max(4, min(60, rows)), mode)
         took = []
-        for t in (0.0, 1.3, 7.9):
+        for t, keys in ((0.0, []), (1.3, ["right"]), (7.9, ["space"])):
+            canvas.pressed, canvas._now = keys, t
+            canvas._recent = {k: t for k in keys}
             t0 = time.perf_counter()
             scenes.run_frame(frame, canvas, t)
             took.append(time.perf_counter() - t0)
@@ -49,10 +60,11 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
         line = getattr(e, "lineno", None) or _tb_line(e)
         return f"Error: {type(e).__name__}: {e}" + (f" (line {line})" if line else "") + " — fix the code and call again."
     ms = max(took) * 1000
-    slow = " Too slow for smooth motion: draw fewer pixels per frame." if ms > 40 else ""
-    lit = sum(v >= 0 for v in canvas.px)
-    blank = " Nothing was drawn at t=7.9 — check your coordinates (0..c.width, 0..c.height)." if not lit and not canvas.texts else ""
-    return f"Scene playing for the user: {seconds}s, {mode}, {rows} rows, about {ms:.0f} ms a frame.{slow}{blank}"
+    slow = " Too slow for smooth motion: draw fewer pixels per frame, or write c.px with numpy." if ms > 40 else ""
+    blank = "" if (canvas.px >= 0).any() or canvas.texts else \
+        " Nothing was drawn at t=7.9 — check your coordinates (0..c.width, 0..c.height)."
+    keys = " It has the keyboard while it plays; esc gives it back." if interactive else ""
+    return f"Scene playing for the user: {seconds}s, {mode}, {rows} rows, about {ms:.0f} ms a frame.{slow}{blank}{keys}"
 
 
 def _tb_line(e: Exception):

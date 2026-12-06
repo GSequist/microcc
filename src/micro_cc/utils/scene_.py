@@ -9,6 +9,8 @@ import random
 import signal
 import threading
 
+import numpy as np
+
 BRAILLE = 0x2800
 DOTS = (0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80)  # dot bit by (row, column) inside a 2 x 4 cell
 MAX_CODE = 20_000
@@ -19,48 +21,76 @@ _SAFE = {k: getattr(builtins, k) for k in (
     "ValueError", "ZeroDivisionError", "Exception")}
 
 
+def _numpy_only_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """numpy imports its own helpers lazily, through the caller's builtins (the sandbox): let those through only."""
+    if name.split(".")[0] in ("numpy", "math", "random") and level == 0:
+        return builtins.__import__(name, globals, locals, fromlist, level)
+    raise ImportError(f"scenes can't import {name}: math, random and np are already there")
+
+
+_SAFE["__import__"] = _numpy_only_import
+
+
 def _rgb(color) -> int:
     """'#rrggbb', (r, g, b) or 0xrrggbb -> 0xrrggbb; None / negative -> -1 (empty)."""
     if color is None:
         return -1
-    if isinstance(color, int):
-        return color & 0xFFFFFF if color >= 0 else -1
+    if isinstance(color, (int, np.integer)):
+        return int(color) & 0xFFFFFF if color >= 0 else -1
     if isinstance(color, str):
         return int(color.lstrip("#")[:6], 16)
     r, g, b = (max(0, min(255, int(v))) for v in color[:3])
     return (r << 16) | (g << 8) | b
 
 
+RAMP = " .,:;-~=+*xX#%@"  # ascii mode: a cell's character by how much of it is lit and how bright
+HELD_S = 0.18  # a key counts as held this long after its last press (terminals repeat a held key)
+
+
 class Canvas:
-    """Pixels a frame draws on. braille: 2 x 4 dots a cell, one color a cell (sharp lines, curves, charts).
-    blocks: 1 x 2 pixels a cell, any color each (fills, gradients, sprites). Colors: '#rrggbb', (r, g, b) or
-    0xrrggbb; empty pixels show the background."""
+    """Pixels a frame draws on, packed into cells. braille: 2 x 4 dots a cell, one color a cell (sharp lines).
+    blocks: 1 x 2 pixels a cell, any color each (fills, sprites). ascii: 2 x 4 pixels a cell become one
+    character from RAMP by coverage and brightness, in their average color (the ascii-shader look).
+    c.px is an int32 numpy array (height, width) of 0xrrggbb, -1 = empty: write it directly for speed."""
 
     def __init__(self, cols: int, rows: int, mode: str = "braille"):
-        self.mode = mode if mode in ("braille", "blocks") else "braille"
+        self.mode = mode if mode in ("braille", "blocks", "ascii") else "braille"
         self.cols, self.rows = cols, rows
-        self.width = cols * (2 if self.mode == "braille" else 1)
-        self.height = rows * (4 if self.mode == "braille" else 2)
-        self.px = [-1] * (self.width * self.height)
+        self.width = cols * (1 if self.mode == "blocks" else 2)
+        self.height = rows * (2 if self.mode == "blocks" else 4)
+        self.px = np.full((self.height, self.width), -1, np.int32)
         self.texts: list[tuple[int, int, str, int, bool]] = []
         self.bg = -1
+        self.pressed: list[str] = []  # keys pressed since the last frame (interactive scenes)
+        self._recent: dict[str, float] = {}  # key -> when it was last pressed
+        self._now = 0.0
+
+    def held(self, key: str) -> bool:
+        """True while key is down (it was pressed in the last HELD_S seconds; terminals repeat held keys)."""
+        return self._now - self._recent.get(key, -1e9) < HELD_S
 
     def clear(self, color=None) -> None:
-        self.px = [_rgb(color)] * (self.width * self.height)
+        self.px.fill(_rgb(color))
         self.texts = []
 
     def background(self, color) -> None:
         """Paint every cell's background, so the scene looks the same in any terminal theme."""
         self.bg = _rgb(color)
 
+    @staticmethod
+    def pack(r, g, b):
+        """Channel arrays (or numbers) 0..255 -> 0xrrggbb int32: c.px[mask] = c.pack(r, g, b)[mask]."""
+        r, g, b = (np.clip(np.asarray(v, np.float32), 0, 255).astype(np.int32) for v in (r, g, b))
+        return (r << 16) | (g << 8) | b
+
     def set(self, x, y, color) -> None:
         x, y = int(x), int(y)
         if 0 <= x < self.width and 0 <= y < self.height:
-            self.px[y * self.width + x] = _rgb(color)
+            self.px[y, x] = _rgb(color)
 
     def get(self, x, y) -> int:
         x, y = int(x), int(y)
-        return self.px[y * self.width + x] if 0 <= x < self.width and 0 <= y < self.height else -1
+        return int(self.px[y, x]) if 0 <= x < self.width and 0 <= y < self.height else -1
 
     def line(self, x0, y0, x1, y1, color) -> None:
         c = _rgb(color)
@@ -70,7 +100,7 @@ class Canvas:
         err, w, h, px = dx + dy, self.width, self.height, self.px
         for _ in range(dx - dy + 1):
             if 0 <= x0 < w and 0 <= y0 < h:
-                px[y0 * w + x0] = c
+                px[y0, x0] = c
             if x0 == x1 and y0 == y1:
                 return
             e2 = 2 * err
@@ -80,68 +110,80 @@ class Canvas:
                 err, y0 = err + dx, y0 + sy
 
     def rect(self, x, y, w, h, color) -> None:
-        c = _rgb(color)
         x0, y0 = max(0, int(x)), max(0, int(y))
-        x1, y1 = min(self.width, int(x + w)), min(self.height, int(y + h))
-        for yy in range(y0, y1):
-            self.px[yy * self.width + x0:yy * self.width + max(x0, x1)] = [c] * max(0, x1 - x0)
+        self.px[y0:max(y0, min(self.height, int(y + h))), x0:max(x0, min(self.width, int(x + w)))] = _rgb(color)
 
     def circle(self, cx, cy, r, color) -> None:
-        for yy in range(max(0, int(cy - r)), min(self.height, int(cy + r) + 1)):
-            half = math.sqrt(max(0.0, r * r - (yy + 0.5 - cy) ** 2))
-            self.rect(cx - half + 0.5, yy, half * 2, 1, color)
+        y0, y1 = max(0, int(cy - r)), min(self.height, int(cy + r) + 1)
+        if y1 <= y0:
+            return
+        ys, xs = np.ogrid[y0:y1, 0:self.width]
+        inside = (xs + 0.5 - cx) ** 2 + (ys + 0.5 - cy) ** 2 <= r * r
+        self.px[y0:y1][inside] = _rgb(color)
 
     def text(self, col, row, s, color="#ffffff", bold=False) -> None:
         """Real text in cell coordinates (col, row), on top of the pixels."""
         self.texts.append((int(col), int(row), str(s), _rgb(color), bool(bold)))
 
     def to_grid(self, g, x: int, y: int) -> None:
-        """Pack the pixels into cells on Grid g at (x, y): braille dots or half blocks, then the text."""
+        """Pack the pixels into cells on Grid g at (x, y), then the text over them."""
         from micro_cc.tui_native import cells_
-        hexes: dict[int, str] = {}
-
-        def hx(c):
-            if c not in hexes:
-                hexes[c] = "#%06x" % c
-            return hexes[c]
-
-        bg = hx(self.bg) if self.bg >= 0 else None
-        w, px = self.width, self.px
-        for row in range(self.rows):
-            for col in range(self.cols):
-                if self.mode == "braille":
-                    dots, color, base = 0, -1, row * 4 * w + col * 2
-                    for k in range(8):
-                        v = px[base + (k >> 1) * w + (k & 1)]
-                        if v >= 0:
-                            dots |= DOTS[k]
-                            if color < 0:
-                                color = v
-                    if dots:
-                        g.put(x + col, y + row, chr(BRAILLE + dots), cells_.style(fg=hx(color), bg=bg))
-                    elif bg:
-                        g.put(x + col, y + row, " ", cells_.style(bg=bg))
-                else:
-                    top, bot = px[row * 2 * w + col], px[(row * 2 + 1) * w + col]
-                    if top >= 0 and bot >= 0:
-                        g.put(x + col, y + row, "▀", cells_.style(fg=hx(top), bg=hx(bot)))
-                    elif top >= 0:
-                        g.put(x + col, y + row, "▀", cells_.style(fg=hx(top), bg=bg))
-                    elif bot >= 0:
-                        g.put(x + col, y + row, "▄", cells_.style(fg=hx(bot), bg=bg))
-                    elif bg:
-                        g.put(x + col, y + row, " ", cells_.style(bg=bg))
+        R, C, px = self.rows, self.cols, self.px
+        lit = px >= 0
+        if self.mode == "blocks":
+            top, bot = px[0::2], px[1::2]
+            chars = np.where(top >= 0, "▀", np.where(bot >= 0, "▄", " "))
+            fgs = np.where(top >= 0, top, bot)
+            bgs = np.where((top >= 0) & (bot >= 0), bot, -1)
+        else:
+            cells = lit.reshape(R, 4, C, 2)
+            if self.mode == "braille":
+                order = [cells[:, k >> 1, :, k & 1] for k in range(8)]  # the dots in braille bit order
+                bits = sum(o.astype(np.int32) * d for o, d in zip(order, DOTS))
+                chars = np.where(bits > 0, np.vectorize(lambda b: chr(BRAILLE + b), otypes=[str])(bits), " ")
+                first = np.argmax(np.stack(order), axis=0)  # the first lit dot colors the cell
+                colors = px.reshape(R, 4, C, 2)
+                fgs = np.where(bits > 0, colors[np.arange(R)[:, None], (first >> 1), np.arange(C)[None, :], (first & 1)], -1)
+            else:  # ascii: coverage x brightness picks the glyph, the average lit color paints it
+                n = cells.sum(axis=(1, 3))
+                p = np.where(lit, px, 0).reshape(R, 4, C, 2)
+                chan = [((p >> s_) & 255).sum(axis=(1, 3)) / np.maximum(n, 1) for s_ in (16, 8, 0)]
+                lum = (0.299 * chan[0] + 0.587 * chan[1] + 0.114 * chan[2]) / 255
+                level = np.clip((n / 8 * (0.25 + 0.75 * lum)) * (len(RAMP) - 1) + 0.5, 0, len(RAMP) - 1).astype(np.int32)
+                level = np.where(n > 0, np.maximum(level, 1), 0)
+                chars = np.array(list(RAMP))[level]
+                fgs = np.where(n > 0, self.pack(*chan), -1)
+            bgs = np.full((R, C), -1, np.int32)
+        styles: dict[tuple[int, int], int] = {}
+        back = self.bg
+        for row in range(R):
+            yy = y + row
+            if not g._has_row(yy):
+                break
+            row_c, row_s = g.ch[yy], g.st[yy]
+            crow, frow, brow = chars[row], fgs[row], bgs[row]
+            for col in range(min(C, g.width - x)):
+                ch, fg, bg = crow[col], int(frow[col]), int(brow[col])
+                if ch == " " and back < 0:
+                    continue
+                key = (fg, bg if bg >= 0 else back)
+                sid = styles.get(key)
+                if sid is None:
+                    sid = styles[key] = cells_.style(fg="#%06x" % fg if fg >= 0 else None,
+                                                     bg="#%06x" % key[1] if key[1] >= 0 else None)
+                row_c[x + col], row_s[x + col] = ch, sid
         for col, row, s, color, bold in self.texts:
-            if 0 <= row < self.rows:
-                g.put(x + col, y + row, s, cells_.style(fg=hx(color) if color >= 0 else None, bg=bg, bold=bold),
-                      clip=(x, y, self.cols, self.rows))
+            if 0 <= row < R:
+                g.put(x + col, y + row, s, cells_.style(fg="#%06x" % color if color >= 0 else None,
+                                                        bg="#%06x" % back if back >= 0 else None, bold=bold),
+                      clip=(x, y, C, R))
 
 
 def compile_frame(code: str):
-    """The model's code -> its frame(c, t) function. Plain maths only: math and random, no imports."""
+    """The model's code -> its frame(c, t) function. Plain maths only: math, random and np (numpy), no imports."""
     if len(code) > MAX_CODE:
         raise ValueError(f"code is {len(code)} chars; keep it under {MAX_CODE}")
-    env = {"__builtins__": _SAFE, "math": math, "random": random}
+    env = {"__builtins__": _SAFE, "math": math, "random": random, "np": np}
     exec(compile(code, "<scene>", "exec"), env)  # noqa: S102 - the model's own drawing code, no builtins beyond _SAFE
     frame = env.get("frame")
     if not callable(frame):

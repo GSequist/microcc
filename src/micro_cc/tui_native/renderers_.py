@@ -231,13 +231,29 @@ def _frame_now(key, durs: list[float], loops: int) -> tuple[int, float]:
 
 
 _SCENES: dict = {}  # (scene key, cols) -> {frame, canvas, lines, error, strikes}
+_FOCUS: dict = {"key": None, "keys": []}  # the interactive scene holding the keyboard, and keys it hasn't seen
+
+
+def scene_route_key(key_id: str) -> bool:
+    """While an interactive scene plays it takes the keyboard; esc (or the scene ending) gives it back."""
+    key = _FOCUS["key"]
+    entry = _SHOWN.get(key) if key is not None else None
+    if entry is None or time.monotonic() - entry[0] >= entry[1]:
+        _FOCUS["key"] = None
+        return False
+    if key_id in ("escape", "ctrl+c"):
+        _FOCUS["key"] = None
+        return key_id == "escape"
+    _FOCUS["keys"].append((time.monotonic(), key_id))
+    return True
+
 
 
 def scene_lines(msg: dict, width: int) -> list[str]:
     """A scene_ row: run the model's frame program for this moment and pack it into cells (any terminal)."""
     from micro_cc.utils import scene_
     inp, key = msg["input"], msg.get("id") or id(msg)
-    cols, rows = max(16, width - 2), max(4, min(40, int(inp.get("rows") or 16)))
+    cols, rows = max(16, width - 2), max(4, min(60, int(inp.get("rows") or 16)))
     sk = (key, cols)
     st = _SCENES.get(sk)
     if st is None:
@@ -249,9 +265,22 @@ def scene_lines(msg: dict, width: int) -> list[str]:
             st["frame"] = scene_.compile_frame(inp["code"])
         except Exception as e:
             st["frame"], st["error"] = None, f"{type(e).__name__}: {e}"
-    seconds = max(1, min(120, int(inp.get("seconds") or 20)))
+    interactive = bool(inp.get("interactive"))
+    seconds = max(1, min(900 if interactive else 120, int(inp.get("seconds") or 20)))
+    if key not in _SHOWN and interactive:
+        _FOCUS["key"], _FOCUS["keys"] = key, []  # a new game takes the keyboard
     born, _ = _SHOWN.setdefault(key, (time.monotonic(), seconds))
-    t = min(time.monotonic() - born, seconds)
+    now = time.monotonic()
+    t = min(now - born, seconds)
+    canvas = st["canvas"]
+    canvas._now = t
+    if _FOCUS["key"] == key:  # hand this frame the keys pressed since the last one
+        canvas.pressed = [k for _, k in _FOCUS["keys"]]
+        for at, k in _FOCUS["keys"]:
+            canvas._recent[k] = t - (now - at)
+        _FOCUS["keys"] = []
+    else:
+        canvas.pressed = []
     if st["frame"] and not st["error"]:
         try:
             scene_.run_frame(st["frame"], st["canvas"], t)
@@ -268,6 +297,8 @@ def scene_lines(msg: dict, width: int) -> list[str]:
         if st["error"]:
             _SHOWN[key] = (born, 0.0)  # stop asking for frames
     note = [f"\x1b[2;3mscene stopped: {st['error']}\x1b[0m"] if st["error"] else []
+    if not note and interactive and _FOCUS["key"] == key:
+        note = ["\x1b[2;3mthe scene has the keyboard · esc gives it back\x1b[0m"]
     return [""] + st["lines"] + note + [""]
 
 

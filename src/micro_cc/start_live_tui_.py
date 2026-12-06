@@ -30,7 +30,6 @@ from micro_cc.tui_native.screen_cmds_ import SLASH_COMMANDS, PREFIX_COMMANDS, AR
 from micro_cc import mods_
 from micro_cc.utils import command_registry, statusline_
 from micro_cc.tui_native.ui_api_ import make_ui
-from micro_cc.tui_native import banner_fx_
 from micro_cc.tui_native.banner_fx_ import AnimatedBanner
 from micro_cc.tui_native import glyphs_, login_ui_, pollers_, self_reload_ui_, status_bar_, question_ui_, panel_layout_
 from micro_cc.tui_native.self_update_ import check_and_update
@@ -455,6 +454,9 @@ class MicroTui():
             return
         key_id = parse_key(data)
         if key_id is None:
+            return
+        if renderers_.scene_route_key(key_id):  # an interactive scene_ playing has the keyboard
+            self.request_render()
             return
         if pane_.route_key(self, data, key_id):
             self.request_render()
