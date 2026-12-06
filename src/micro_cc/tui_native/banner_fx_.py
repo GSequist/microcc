@@ -74,6 +74,8 @@ class AnimatedBanner:
         if self._base_key != (width, gen):
             hooked = mods_.has("render", component="banner")
             markup = mods_.render_markup("banner", self._content, width) if hooked else self._content
+            if isinstance(markup, Grid):  # a mod drew the whole banner on cells
+                markup = "\n".join(Text.from_ansi(line).markup for line in markup.to_lines())
             self._base = Text.from_markup(markup).split("\n", allow_blank=True) if markup else []
             self._base_key = (width, gen)
             self._hooked = hooked

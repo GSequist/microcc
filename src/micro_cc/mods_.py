@@ -325,11 +325,14 @@ def _lines(x) -> list:
     return [x] if isinstance(x, str) else [str(s) for s in x]
 
 
-def render_markup(component: str, markup: str, width: int) -> str:
-    """Component markup through the render chain; invalid output falls back to builtin."""
+def render_markup(component: str, markup: str, width: int) -> "str | Grid":
+    """Component markup through the render chain, or the Grid a mod drew; invalid markup falls back to builtin."""
     builtin = lambda e: e["markup"].split("\n") if e["markup"] else []
-    out = "\n".join(dispatch("render", {"component": component, "markup": markup, "width": width},
-                             builtin, norm=_lines, component=component))
+    out = dispatch("render", {"component": component, "markup": markup, "width": width},
+                   builtin, norm=lambda x: x if isinstance(x, Grid) else _lines(x), component=component)
+    if isinstance(out, Grid):
+        return out
+    out = "\n".join(out)
     try:
         Text.from_markup(out)
     except Exception as err:

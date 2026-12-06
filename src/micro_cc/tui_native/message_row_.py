@@ -15,6 +15,7 @@ from micro_cc.utils import subagent_notice_, theme_store_
 from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
+from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.renderers_ import animating, render_msg
 from micro_cc.tui_native.detect_images_ import (
     detect_capabilities, calculate_image_cell_size, encode_kitty,
@@ -222,7 +223,9 @@ class RichStatic:
             return self._cached_lines
         content = mods_.render_markup(self._name, self._content, width) if hooked else self._content
         lines = []
-        if content:
+        if isinstance(content, Grid):  # a mod drew this component on cells
+            lines = content.to_lines()[:1 if self._single_line else self._max_lines]
+        elif content:
             renderable = Text.from_markup(content)
             if self._single_line:
                 renderable.no_wrap = True

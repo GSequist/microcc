@@ -190,6 +190,17 @@ class TestLayout(PaneCase):
         finally:
             mods_.dispatch = orig
 
+    def test_component_hook_may_return_a_grid(self):
+        self._w("mods/pm/mod.py", "from micro_cc.tui_native.cells_ import Grid\ndef register(on):\n"
+                "    @on('render', component='header')\n    def h(api, e, nxt):\n"
+                "        g = Grid(e['width'], 3)\n        g.box((0, 0, e['width'], 3), title='hdr')\n        g.put(2, 1, 'cells')\n        return g\n")
+        mods_.load()
+        from micro_cc.tui_native.message_row_ import RichStatic
+        lines = [strip_terminal_sequences(l) for l in RichStatic("ignored", name="header").render(30)]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("╭─ hdr ─") and lines[1].startswith("│ cells"))
+        self.assertEqual(len([strip_terminal_sequences(l) for l in RichStatic("x", single_line=True, name="header").render(30)]), 1)
+
     def test_unknown_pane_refused(self):
         self.assertFalse(pane_.open_pane(self.app, "nope"))
         self.assertIsNone(self.app.main_split.pane)

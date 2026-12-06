@@ -47,7 +47,7 @@ Every handler is `fn(api, e, nxt)`. `nxt(e)` runs the rest of the chain and fina
 
 | Event | Filters | `e` | Return |
 |---|---|---|---|
-| `render` | `component=` one of `banner, header, above_input, working, question, memory_flash, statusbar, hintbar, subagents, bgprocs` | `markup`, `width` | Rich markup: str or list of lines; `nxt(e)` gives a list |
+| `render` | `component=` one of `banner, header, above_input, working, question, memory_flash, statusbar, hintbar, subagents, bgprocs` | `markup`, `width` | Rich markup: str or list of lines (`nxt(e)` gives a list), or a grid from `api.grid(width, rows)` |
 | `render` | `component="message"`, optional `type=` (`user, user_queued, text, thinking, tool_call, error, approval`), `tool=` (e.g. `"bash_"`) | `msg`, `r` | a Rich renderable |
 | `glyphs` | | `{}` | dict: `{**nxt(e), "user_prompt": "❯"}` |
 | `command` | `name=`, `hint=` | `name`, `arg`, `line` | anything; may be `async` (then `await nxt(e)`) |
