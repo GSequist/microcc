@@ -4,7 +4,7 @@
     python tests/manual/dummy_screen_.py
 
 Slash commands run for real (/model /login /theme /rewind /dangerous /subagents, ctrl+b for bgprocs).
-Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /gif /turn /endpoint /ambient. Plain text gets a canned reply.
+Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /gif /scene /turn /endpoint /ambient. Plain text gets a canned reply.
 """
 
 import asyncio
@@ -194,6 +194,15 @@ def add_commands(app) -> None:
         await app._mount_row({"type": "tool_call", "name": "canvas_", "id": os.urandom(3).hex(), "input": inp,
                               "result": canvas_(**inp, project_dir=_HOME)})
 
+    async def scene(_a):
+        """scene_ playing the ridgeline frame program (tests/manual/scene_ridgeline.py), on cells."""
+        from micro_cc.tools.scene_tool_ import scene_
+        app.prompt.clear()
+        inp = {"code": (REPO / "tests" / "manual" / "scene_ridgeline.py").read_text(), "rows": 20, "mode": "braille",
+               "seconds": 30, "title": "latency ridgeline"}
+        await app._mount_row({"type": "tool_call", "name": "scene_", "id": os.urandom(3).hex(), "input": inp,
+                              "result": scene_(**inp)})
+
     async def endpoint(_app):
         names = list(ENDPOINTS)
         current = next((n for n in names if all(os.environ.get(k) for k in ENDPOINTS[n])), None)
@@ -220,6 +229,7 @@ def add_commands(app) -> None:
         "/chart": ("bar chart row, animates in", lambda a: chart(CHART)),
         "/surface": ("3D surface chart row, rises and spins", lambda a: chart(SURFACE)),
         "/canvas": ("canvas_ SVG drawing row, sweeps in", lambda a: canvas()),
+        "/scene": ("scene_: a live frame program (the ridgeline), drawn in braille", scene),
         "/gif": ("canvas_ playing a gif ($DUMMY_GIF or a generated one)", gif),
         "/turn": ("scripted turn: think, bash, think, bash, think, answer", turn),
         "/endpoint": ("cycle Anthropic / LiteLLM / Ollama", endpoint),

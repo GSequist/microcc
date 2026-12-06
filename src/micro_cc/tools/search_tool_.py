@@ -12,6 +12,7 @@ from micro_cc.tools.mcp_client_ import normalize_config, resolve_mcp_tools
 # Import all discoverable tools
 from micro_cc.tools.browser_tool_ import browser
 from micro_cc.tools.canvas_tool_ import canvas_
+from micro_cc.tools.scene_tool_ import scene_
 from micro_cc.tools.chart_tool_ import chart_
 from micro_cc.tools.computer_tool_ import computer
 from micro_cc.tools.message_session_ import message_session_
@@ -71,6 +72,7 @@ _register(message_session_, "message notify tell list find discover other runnin
 _register(reload_harness_, "reload restart relaunch harness self apply changes edited source mods mod modification")
 _register(chart_, "chart graph plot diagram visualize visualise line bar histogram scatter heatmap trend timeseries distribution compare numbers over time 3d surface")
 _register(canvas_, "canvas draw drawing picture illustration svg sketch diagram figure art logo icon map schematic mockup visual image render")
+_register(scene_, "animation animate animated live moving motion simulation physics particles fireworks demo scene ascii braille video play visualize over time")
 _register(browser, "browser chrome playwright navigate click type web automation interact page form")
 # Screenshot capture and AX scoping are mac-only: keep the tool out of the catalog elsewhere.
 if platform.system() == "Darwin":

@@ -1,0 +1,75 @@
+"""scene_: frame programs run per frame on a braille / blocks canvas, packed into cells; errors and slow frames stop."""
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from micro_cc.tools.scene_tool_ import scene_  # noqa: E402
+from micro_cc.tui_native import renderers_  # noqa: E402
+from micro_cc.tui_native.cells_ import Grid  # noqa: E402
+from micro_cc.tui_native.message_row_ import MessageRow  # noqa: E402
+from micro_cc.utils import scene_ as scenes  # noqa: E402
+
+WAVE = """
+def frame(c, t):
+    c.background("#000000")
+    for x in range(c.width):
+        c.set(x, c.height / 2 + math.sin(x / 5 + t * 4) * c.height / 3, "#ffffff")
+    c.text(0, 0, "hi", "#ff0000")
+"""
+
+
+class SceneTests(unittest.TestCase):
+    def test_braille_packs_2x4_dots_one_color_a_cell(self):
+        c = scenes.Canvas(2, 1, "braille")
+        c.set(0, 0, "#ff0000")  # dot 1 of cell 0
+        c.set(1, 3, "#00ff00")  # dot 8 of cell 0
+        c.set(3, 0, (0, 0, 255))  # dot 4 of cell 1
+        g = Grid(2, 1)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(g.ch[0], [chr(0x2800 + 0x01 + 0x80), chr(0x2800 + 0x08)])
+
+    def test_blocks_pack_two_colors_a_cell(self):
+        c = scenes.Canvas(1, 1, "blocks")
+        c.set(0, 0, "#ff0000")
+        c.set(0, 1, "#0000ff")
+        g = Grid(1, 1)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(g.ch[0], ["▀"])
+
+    def test_tool_runs_frames_and_reports_errors(self):
+        self.assertIn("Scene playing", scene_(WAVE, rows=8))
+        self.assertIn("define frame", scene_("x = 1"))
+        out = scene_("def frame(c, t):\n    c.set(0, 0, '#fff')\n    1 / 0\n")
+        self.assertTrue(out.startswith("Error: ZeroDivisionError") and "line 3" in out)
+        self.assertTrue(scene_("import os\ndef frame(c, t):\n    pass\n").startswith("Error"))  # no imports
+        self.assertIn("Nothing was drawn", scene_("def frame(c, t):\n    c.set(-5, -5, '#fff')\n"))
+        self.assertTrue(scene_(WAVE, mode="video").startswith("Error"))
+
+    def test_runaway_frame_is_interrupted(self):
+        frame = scenes.compile_frame("def frame(c, t):\n    while True:\n        pass\n")
+        t0 = time.perf_counter()
+        with self.assertRaises(scenes._Slow):
+            scenes.run_frame(frame, scenes.Canvas(10, 2), 0.0)
+        self.assertLess(time.perf_counter() - t0, 1.0)
+
+    def test_row_plays_then_stops_on_error(self):
+        msg = {"type": "tool_call", "name": "scene_", "id": "sc1", "input": {"code": WAVE, "rows": 6, "seconds": 5},
+               "result": "Scene playing", "expanded": False}
+        row = MessageRow(msg)
+        first = row.render(60)
+        self.assertTrue(renderers_.animating(msg))
+        time.sleep(0.15)
+        self.assertNotEqual(row.render(60), first)  # the wave moved
+        bad = {**msg, "id": "sc2", "input": {**msg["input"], "code": "def frame(c, t):\n    if t > 0.05:\n        raise ValueError('boom')\n    c.set(0, 0, '#fff')\n"}}
+        row = MessageRow(bad)
+        row.render(60)
+        time.sleep(0.1)
+        self.assertIn("scene stopped: ValueError: boom", "".join(row.render(60)))
+        self.assertFalse(renderers_.animating(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

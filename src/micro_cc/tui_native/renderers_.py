@@ -149,7 +149,7 @@ _SHOWN: dict = {}  # chart key -> (first drawn at, seconds it animates)
 
 def animating(msg: dict) -> bool:
     """True while this chart row is mid draw-in or spin, so its row must re-render every frame."""
-    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") in ("chart_", "canvas_") else None
+    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") in ("chart_", "canvas_", "scene_") else None
     return entry is not None and time.monotonic() - entry[0] < entry[1]
 
 
@@ -277,6 +277,47 @@ def canvas_pixels(msg: dict, width: int) -> list[str] | None:
     seq = encode_kitty(src["b64"][frame], cols, rows, iid)
     title = [f"\x1b[1m{msg['input']['title']}\x1b[0m"] if msg["input"].get("title") else []
     return [""] + title + [seq] + [""] * (rows - 1) + [""]
+
+
+_SCENES: dict = {}  # (scene key, cols) -> {frame, canvas, lines, error, strikes}
+
+
+def scene_lines(msg: dict, width: int) -> list[str]:
+    """A scene_ row: run the model's frame program for this moment and pack it into cells (any terminal)."""
+    from micro_cc.utils import scene_
+    inp, key = msg["input"], msg.get("id") or id(msg)
+    cols, rows = max(16, width - 2), max(4, min(40, int(inp.get("rows") or 16)))
+    sk = (key, cols)
+    st = _SCENES.get(sk)
+    if st is None:
+        if len(_SCENES) > 16:
+            _SCENES.clear()
+        st = _SCENES[sk] = {"canvas": scene_.Canvas(cols, rows, inp.get("mode") or "braille"), "lines": [],
+                            "error": "", "strikes": 0}
+        try:
+            st["frame"] = scene_.compile_frame(inp["code"])
+        except Exception as e:
+            st["frame"], st["error"] = None, f"{type(e).__name__}: {e}"
+    seconds = max(1, min(120, int(inp.get("seconds") or 20)))
+    born, _ = _SHOWN.setdefault(key, (time.monotonic(), seconds))
+    t = min(time.monotonic() - born, seconds)
+    if st["frame"] and not st["error"]:
+        try:
+            scene_.run_frame(st["frame"], st["canvas"], t)
+            g = Grid(cols)
+            if inp.get("title"):
+                g.put(0, 0, inp["title"], cells_.style(bold=True))
+            st["canvas"].to_grid(g, 0, 1 if inp.get("title") else 0)
+            st["lines"] = g.to_lines()
+        except Exception as e:  # a slow frame keeps the last picture; three of them, or any error, stop the scene
+            slow = type(e).__name__ == "_Slow"
+            st["strikes"] += slow
+            if not slow or st["strikes"] >= 3:
+                st["error"] = "frames too slow" if slow else f"{type(e).__name__}: {e}"
+        if st["error"]:
+            _SHOWN[key] = (born, 0.0)  # stop asking for frames
+    note = [f"\x1b[2;3mscene stopped: {st['error']}\x1b[0m"] if st["error"] else []
+    return [""] + st["lines"] + note + [""]
 
 
 class _Canvas:

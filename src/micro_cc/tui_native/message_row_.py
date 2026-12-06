@@ -16,7 +16,7 @@ from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.cells_ import Grid
-from micro_cc.tui_native.renderers_ import animating, canvas_pixels, render_msg
+from micro_cc.tui_native.renderers_ import animating, canvas_pixels, render_msg, scene_lines
 from micro_cc.tui_native.detect_images_ import (
     detect_capabilities, calculate_image_cell_size, encode_kitty,
     get_cell_dimensions, allocate_image_id, image_fallback, ImageDimensions,
@@ -107,8 +107,10 @@ class MessageRow:
             lines = self._render_image_result(width)
         else:
             lines = None
-            if self._msg["type"] == "tool_call" and self._msg.get("name") == "canvas_" and result \
-                    and not str(result).startswith("Error"):
+            ok = self._msg["type"] == "tool_call" and result and not str(result).startswith("Error")
+            if ok and self._msg.get("name") == "scene_":
+                lines = scene_lines(self._msg, width)  # the model's frame program, run for this moment, on cells
+            elif ok and self._msg.get("name") == "canvas_":
                 lines = canvas_pixels(self._msg, width)  # real pixels where the terminal shows images
             if lines is None:
                 lines = _render_to_lines(self._build(), width)
