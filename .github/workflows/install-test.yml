@@ -2,7 +2,7 @@ name: install-test
 
 on:
   push:
-    paths: [install.sh, install.ps1, pyproject.toml, tests/smoke_browser.py, src/micro_cc/tools/browser_tool_.py, src/micro_cc/utils/keep_awake_.py, src/micro_cc/tools/monitor_*.py, tests/test_keep_awake.py, tests/test_monitor_poll.py, tests/test_interrupted_run.py, tests/test_subagent_lifecycle.py, .github/workflows/install-test.yml]
+    paths: [install.sh, install.ps1, pyproject.toml, tests/smoke_browser.py, src/micro_cc/tools/browser_tool_.py, src/micro_cc/utils/keep_awake_.py, src/micro_cc/tools/monitor_*.py, tests/test_keep_awake.py, tests/test_monitor_poll.py, tests/test_interrupted_run.py, tests/test_subagent_lifecycle.py, src/micro_cc/utils/projects_.py, src/micro_cc/self_heal_.py, tests/test_projects.py, .github/workflows/install-test.yml]
   schedule:
     - cron: "17 5 * * *"   # nightly: catches astral.sh / PyPI drift
   workflow_dispatch:
@@ -34,6 +34,11 @@ jobs:
           export PATH="$H/.local/bin:/usr/bin:/bin"
           command -v microcc
           "$(HOME=$H uv tool dir)/micro-cc/bin/python" -c "import micro_cc, sys; print(sys.version)"
+      # launch picker, pasted-path normalisation, /open; imports this commit's src/
+      - name: project folders
+        run: |
+          export PATH="$H/.local/bin:/usr/bin:/bin"
+          "$(HOME=$H uv tool dir)/micro-cc/bin/python" tests/test_projects.py
       # idle-sleep inhibitor (caffeinate) as pmset reports it; stdlib-only, so this commit's src/
       - name: keep awake
         env:
@@ -72,6 +77,8 @@ jobs:
         env:
           MICROCC_KEEP_AWAKE_REQUIRED: "1"
         run: sudo -E python3 tests/test_keep_awake.py
+      - name: project folders
+        run: python3 tests/test_projects.py
 
   linux-browser:
     # browser tool on a fresh install: WSLg-like display (xvfb) and no display (Win10 WSL / ssh)
@@ -187,8 +194,40 @@ jobs:
         shell: pwsh
         run: |
           $py = (wsl -d Ubuntu -e sh -c 'export PATH=$HOME/.local/bin:$PATH; echo "$(uv tool dir)/micro-cc/bin/python"').Trim()
-          foreach ($t in "test_monitor_poll", "test_keep_awake", "test_schedule", "test_subagent_notice", "test_subagent_lifecycle", "test_interrupted_run", "test_self_reload", "test_tui_render_golden") {
+          foreach ($t in "test_monitor_poll", "test_keep_awake", "test_schedule", "test_subagent_notice", "test_subagent_lifecycle", "test_interrupted_run", "test_self_reload", "test_tui_render_golden", "test_projects") {
             wsl -d Ubuntu -e sh -c "MICROCC_KEEP_AWAKE_REQUIRED=1 $py tests/$t.py"
             if ($LASTEXITCODE -ne 0) { throw "$t failed in WSL" }
           }
+          $global:LASTEXITCODE = 0
+      # microcc.cmd on the Windows user PATH: idempotent, keeps existing entries, and PowerShell -> cmd -> WSL reaches microcc
+      - name: windows launcher
+        shell: pwsh
+        run: |
+          $py = (wsl -d Ubuntu -e sh -c 'export PATH=$HOME/.local/bin:$PATH; echo $(uv tool dir)/micro-cc/bin/python').Trim()
+          $keep = 'C:\microcc-ci-keep'
+          $orig = [Environment]::GetEnvironmentVariable('Path', 'User')
+          [Environment]::SetEnvironmentVariable('Path', ((@($orig, $keep) | Where-Object { $_ }) -join ';'), 'User')
+          $call = 'from micro_cc.utils.projects_ import install_windows_launcher as f; print(f())'
+          $first = (wsl -d Ubuntu -e $py -c $call | Out-String).Trim(); Write-Host "1: $first"
+          if ($first -notmatch '^installed') { throw "first run: $first" }
+          $second = (wsl -d Ubuntu -e $py -c $call | Out-String).Trim(); Write-Host "2: $second"
+          if ($second -notmatch '^up to date') { throw "second run should hit the cache: $second" }
+          # forget the cache (a reinstall, a wiped ~/.micro-cc): PATH must still not gain a second entry
+          wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
+          $third = (wsl -d Ubuntu -e $py -c $call | Out-String).Trim(); Write-Host "3: $third"
+          if ($third -notmatch 'already on PATH') { throw "third run: $third" }
+          $dir = "$env:USERPROFILE\.micro-cc\bin"
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (@($user | Where-Object { $_ -eq $dir }).Count -ne 1) { throw "expected $dir once in user PATH: $($user -join ';')" }
+          if ($user -notcontains $keep) { throw "an existing user PATH entry was lost: $($user -join ';')" }
+          if (-not (Test-Path "$dir\microcc.cmd")) { throw "microcc.cmd missing" }
+          # what a newly opened terminal sees: PATH from the registry
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          (Get-Command microcc).Source | Out-Host
+          # one quoted arg with a space must arrive as one arg: a split one trips --relink's usage error
+          $out = (microcc --relink 'C:\no such dir' 'C:\other' 2>&1 | Out-String); Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'no micro-cc history') { throw "PowerShell -> microcc.cmd -> WSL failed: $out" }
+          # same chain from Windows PowerShell 5.1, what most PCs open by default
+          $out51 = (powershell -NoProfile -Command "`$env:Path = '$env:Path'; microcc --relink 'C:\no such dir' 'C:\other'" 2>&1 | Out-String); Write-Host $out51
+          if ($out51 -notmatch 'no micro-cc history') { throw "Windows PowerShell 5.1 -> microcc failed: $out51" }
           $global:LASTEXITCODE = 0

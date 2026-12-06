@@ -1,0 +1,155 @@
+"""Project folders: path normalisation, recent list, launch picker, /open fallback.
+
+Plain script, no pytest needed — run directly:
+    python tests/test_projects.py
+Exit 0 = all held. Uses a fake HOME; never touches the real ~/.micro-cc.
+"""
+
+import io
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "src"))
+
+from micro_cc.utils import projects_  # noqa: E402
+
+
+class _Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _fail(msg):
+    sys.stderr.write(f"FAIL: {msg}\n")
+    sys.exit(1)
+
+
+def _check(got, want, what):
+    if got != want:
+        _fail(f"{what}: got {got!r}, want {want!r}")
+
+
+def _make_project(home: str, path: str, used: float) -> None:
+    """A store the way msg_store_ leaves it: project_path.txt + messages.jsonl."""
+    os.makedirs(path, exist_ok=True)
+    store = os.path.join(home, ".micro-cc", "projects", f"{os.path.basename(path)}_{abs(hash(path)):x}")
+    os.makedirs(store, exist_ok=True)
+    with open(os.path.join(store, "project_path.txt"), "w") as f:
+        f.write(path)
+    with open(os.path.join(store, "messages.jsonl"), "w") as f:
+        f.write("{}\n")
+    os.utime(os.path.join(store, "messages.jsonl"), (used, used))
+
+
+def _pick(stdin_text: str, cwd: str) -> tuple[str, str]:
+    """resolve_launch_dir(None) as a terminal user in cwd typing stdin_text; returns (choice, screen)."""
+    old = sys.stdin, sys.stdout, os.getcwd()
+    sys.stdin, sys.stdout = _Tty(stdin_text), _Tty()
+    os.chdir(cwd)
+    try:
+        got = projects_.resolve_launch_dir(None)
+        screen = sys.stdout.getvalue()
+    finally:
+        sys.stdin, sys.stdout = old[0], old[1]
+        os.chdir(old[2])
+    return got, screen
+
+
+def test_normalize():
+    _check(projects_.normalize_path('"/a/b c"'), "/a/b c", "double quotes")
+    _check(projects_.normalize_path("'/a/b'  "), "/a/b", "single quotes + space")
+    _check(projects_.normalize_path("/a/My\\ Folder"), "/a/My Folder", "shell-escaped drag-drop")
+    _check(projects_.normalize_path("~/x"), os.path.join(os.path.expanduser("~"), "x"), "tilde")
+    real_wsl, real_run = projects_.is_wsl, projects_.subprocess.run
+    projects_.is_wsl = lambda: True
+    def no_wslpath(*a, **k):
+        raise OSError("no wslpath")
+    projects_.subprocess.run = no_wslpath
+    try:
+        _check(projects_.normalize_path('"C:\\Users\\Jo Doe\\Deals"'), "/mnt/c/Users/Jo Doe/Deals", "windows path by hand")
+        _check(projects_.normalize_path("D:\\"), "/mnt/d", "drive root")
+    finally:
+        projects_.is_wsl, projects_.subprocess.run = real_wsl, real_run
+    if not projects_.is_wsl():  # outside WSL a C:\ path is left alone (just made absolute)
+        _check(projects_.normalize_path("C:\\x").endswith("C:\\x"), True, "windows path off WSL untouched")
+
+
+def test_recent_and_picker(base: str):
+    home = os.path.join(base, "home")
+    deals = os.path.join(base, "Documents", "deals")
+    a, b, gone = os.path.join(deals, "alpha"), os.path.join(deals, "beta"), os.path.join(deals, "gone")
+    now = time.time()
+    _make_project(home, a, now - 7200)
+    _make_project(home, b, now - 60)
+    _make_project(home, gone, now)
+    shutil.rmtree(gone)
+    os.makedirs(os.path.join(home, ".micro-cc", "projects", "empty_00"))  # store without a conversation
+    with open(os.path.join(home, ".micro-cc", "projects", "empty_00", "project_path.txt"), "w") as f:
+        f.write(deals)
+    fresh = os.path.join(base, "fresh")
+    os.makedirs(fresh)
+
+    old_home = os.environ.get("HOME")
+    os.environ["HOME"] = home
+    try:
+        _check([r["path"] for r in projects_.recent_projects()], [b, a], "recent: newest first, missing/empty skipped")
+
+        _check(projects_.resolve_launch_dir(a), a, "explicit existing folder")
+        _check(projects_.resolve_launch_dir(f'"{a}"'), a, "explicit quoted folder")
+
+        # cwd with history: no picker, old behaviour
+        got, screen = _pick("", a)
+        _check((got, screen), (a, ""), "cwd with history opens straight")
+
+        # fresh cwd: Enter keeps it (old behaviour, one keypress)
+        got, screen = _pick("\n", fresh)
+        _check(got, fresh, "Enter = start here")
+        if "beta" not in screen or "alpha" not in screen or screen.index("beta") > screen.index("alpha"):
+            _fail(f"picker should list beta then alpha:\n{screen}")
+
+        _check(_pick("2\n", fresh)[0], a, "number picks a recent project")
+        _check(_pick("7\n1\n", fresh)[0], b, "out-of-range number re-asks")
+
+        got = _pick("q3 review\n\n", fresh)[0]
+        _check((got, os.path.isdir(got)), (os.path.join(deals, "q3 review"), True), "name makes a sibling of the latest project")
+
+        target = os.path.join(base, "pasted", "x")
+        got = _pick(f'"{target}"\ny\n', fresh)[0]
+        _check((got, os.path.isdir(target)), (target, True), "pasted missing path, confirmed, is created")
+
+        # not a terminal (scripts, CI): never prompt
+        _check(projects_.resolve_launch_dir(None) == os.getcwd(), True, "non-interactive keeps cwd")
+    finally:
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+
+
+def test_open_headless():
+    if sys.platform == "darwin" or projects_.is_wsl():
+        return
+    saved = {k: os.environ.pop(k, None) for k in ("DISPLAY", "WAYLAND_DISPLAY")}
+    try:
+        msg = projects_.open_folder("/some/where")
+        if "/some/where" not in msg or "no file manager" not in msg:
+            _fail(f"headless /open should name the folder: {msg!r}")
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+
+if __name__ == "__main__":
+    base = tempfile.mkdtemp(dir=REPO, prefix=".test_projects_")  # not under /tmp: recent_projects skips scratch dirs
+    try:
+        test_normalize()
+        test_recent_and_picker(base)
+        test_open_headless()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    print("ok")

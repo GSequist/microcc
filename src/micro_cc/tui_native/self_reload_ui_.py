@@ -94,8 +94,8 @@ async def maybe_self_reload(app) -> None:
         return
     await restart_self(app)
 
-async def restart_self(app, reason: str | None = None) -> None:
-    """Relaunch with changed code; stash prompt, tear down terminal, execv."""
+async def restart_self(app, reason: str | None = None, argv: list | None = None) -> None:
+    """Relaunch (on argv, default the same folder); stash prompt, tear down terminal, execv."""
     if app._restarting:
         return
     app._restarting = True
@@ -121,4 +121,4 @@ async def restart_self(app, reason: str | None = None) -> None:
 
     await app.stop()
     # execv replaces this process with fresh interpreter running supervisor.
-    self_reload_.exec_relaunch()
+    self_reload_.exec_relaunch(argv)

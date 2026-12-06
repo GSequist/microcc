@@ -185,6 +185,18 @@ def main() -> None:
         from micro_cc.utils.msg_store_ import relink
         print(relink(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else os.getcwd()))
         sys.exit(0)
+    try:  # pasted Windows paths, missing folders, or no folder given: settle argv[1] before anything keys on it
+        from micro_cc.utils.projects_ import resolve_launch_dir
+        sys.argv[1:2] = [resolve_launch_dir(sys.argv[1] if len(sys.argv) > 1 else None)]
+    except Exception:
+        pass  # picker trouble must never block a launch: the old argv/cwd rule still applies
+    try:  # WSL: keep the Windows-side `microcc` launcher in place (existing installs get it on first launch)
+        import threading
+        from micro_cc.utils.projects_ import install_windows_launcher, is_wsl
+        if is_wsl():
+            threading.Thread(target=install_windows_launcher, name="windows-launcher", daemon=True).start()
+    except Exception:
+        pass
     project_dir = _project_dir_from_argv()
     entry = _entry(project_dir)
     attempts = int(entry.get("attempts", 0))

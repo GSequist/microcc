@@ -66,4 +66,15 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "Install failed inside WSL (see output above)."
     exit 1
 }
-Write-Host "Start it with: wsl -d $distro microcc /path/to/project"
+# `microcc` straight from PowerShell/cmd: a microcc.cmd on the user PATH. Non-fatal; an older package lacks it and
+# micro-cc retries on its next launch anyway.
+# No embedded double quotes: Windows PowerShell 5.1 passes them to native commands unescaped.
+$py = (wsl -d $distro -e sh -c 'export PATH=$HOME/.local/bin:$PATH; echo $(uv tool dir)/micro-cc/bin/python' | Out-String).Trim()
+$launcher = (wsl -d $distro -e $py -c 'from micro_cc.utils.projects_ import install_windows_launcher as f; print(f())' 2>$null | Out-String).Trim()
+if ($LASTEXITCODE -eq 0 -and $launcher -match '^(installed|up to date)') {
+    Write-Host "Windows launcher: $launcher"
+    Write-Host "Open a new PowerShell window and run: microcc   (in the folder you want to work in, or: microcc C:\path\to\folder)"
+} else {
+    Write-Host "Start it with: wsl -d $distro microcc /path/to/project"
+}
+$global:LASTEXITCODE = 0

@@ -461,10 +461,88 @@ async def cmd_mcp_logout(app, arg: str = ""):
         await _mcp_pick(app, "Forget the login for which MCP server?", True, _mcp_logout)
 
 
+async def _switch_project(app, path: str) -> None:
+    """Relaunch micro-cc on another folder, unless something here or there stops it."""
+    import fcntl
+    from micro_cc.tui_native import self_reload_ui_  # local: self_reload_ui_ imports this module
+    from micro_cc.utils.msg_store_ import _storage_path
+    if path == app._project_dir:
+        app._flash_status("~ already in this folder", seconds=3)
+        return
+    if not os.path.isdir(path):
+        await app._mount_row({"type": "error", "content": f"no such folder: {path} — /new makes one"})
+        return
+    blocker = self_reload_ui_.self_reload_blocker(app)
+    if blocker:
+        app._flash_status(f"~ can't switch — {blocker} active", seconds=4)
+        return
+    lock = _storage_path(path) / "writer.lock"
+    if lock.exists():  # the new process would refuse to start, dropping the user to the shell
+        fd = os.open(lock, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except BlockingIOError:
+            await app._mount_row({"type": "error", "content": f"{path} is open in another micro-cc window — switch there"})
+            return
+        finally:
+            os.close(fd)
+    await self_reload_ui_.restart_self(app, reason=f"> opening {os.path.basename(path) or path}…", argv=[path])
+
+
+async def cmd_projects(app, arg: str = ""):
+    """/projects: pick a past micro-cc folder; /projects <path>: open that folder."""
+    from micro_cc.utils.projects_ import ago, normalize_path, recent_projects
+    app.prompt.clear()
+    if app._input_mode != "idle":
+        app._flash_status("~ busy — esc first", seconds=3)
+        return
+    if arg:
+        await _switch_project(app, normalize_path(arg))
+        return
+    rows = [r for r in recent_projects() if r["path"] != app._project_dir]
+    if not rows:
+        await app._mount_row({"type": "text", "content": "No other micro-cc folders yet. /new <name> makes one next to this folder."})
+        return
+    app._option_panel.open(
+        [PanelItem(r["path"], os.path.basename(r["path"]) or r["path"], f"{ago(r['used'])} · {r['path']}") for r in rows],
+        on_select=lambda it: asyncio.get_running_loop().create_task(_switch_project(app, it.value)),
+        title=f"Open which project? (now: {os.path.basename(app._project_dir)})",
+    )
+
+
+async def cmd_new(app, arg: str = ""):
+    """/new <name>: make a folder next to this project and open it; a path works too."""
+    from micro_cc.utils.projects_ import normalize_path
+    app.prompt.clear()
+    if not arg:
+        await app._mount_row({"type": "text", "content": f"Type /new and a name, e.g. /new q3-review — it makes that folder in "
+                              f"{os.path.dirname(app._project_dir)} and opens it. A full path works too."})
+        return
+    if any(c in arg for c in "/\\:~"):
+        path = normalize_path(arg)
+    else:
+        path = os.path.join(os.path.dirname(app._project_dir), arg.strip())
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        await app._mount_row({"type": "error", "content": f"couldn't create {path}: {e}"})
+        return
+    await _switch_project(app, path)
+
+
+async def cmd_open(app):
+    from micro_cc.utils.projects_ import open_folder
+    app.prompt.clear()
+    await app._mount_row({"type": "text", "content": open_folder(app._project_dir)})
+
+
 # Builtins taking an argument ("/mcp-login notion"); bare form also listed in SLASH_COMMANDS.
 ARG_COMMANDS = {
     "/mcp-login": cmd_mcp_login,
     "/mcp-logout": cmd_mcp_logout,
+    "/projects": cmd_projects,
+    "/new": cmd_new,
 }
 
 
@@ -488,6 +566,7 @@ SLASH_COMMANDS = {
     "/author": cmd_author,
     "/resume": cmd_resume,
     "/gui": cmd_gui,
+    "/open": cmd_open,
     **ARG_COMMANDS,
 }
 

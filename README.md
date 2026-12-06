@@ -34,6 +34,8 @@ Or `pip install micro-cc`.
 microcc /path/to/project
 ```
 
+Each folder keeps its own conversation. Plain `microcc` in a new folder offers your recent ones; inside, `/projects` switches, `/new <name>` makes a folder and `/open` shows it in Finder / Explorer. On Windows, `microcc` works straight from PowerShell, and a pasted `C:\...` path is fine.
+
 Type `/login` on first run, `/` for commands. `microcc-headless` runs a single prompt non-interactively.
 
 ## License
