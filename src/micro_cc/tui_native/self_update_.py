@@ -18,26 +18,26 @@ def _version_tuple(v):
     return tuple(parts)
 
 
-async def check_and_update(app, current_version):
-    """Check PyPI for a newer version off the UI path; shows a /update notice, never installs."""
+async def check_and_update(app, current_version) -> str | None:
+    """Check PyPI off the UI path; records a newer version for the /update notice and returns it ("" none, None
+    unreachable). Never installs. Runs at startup and again from /update, so a session open for days sees releases."""
 
     if _is_source_checkout():
-        return
-
-    loop = asyncio.get_event_loop()
+        return ""
 
     def _fetch_latest():
-        resp = urlopen("https://pypi.org/pypi/micro-cc/json", timeout=3)
+        resp = urlopen("https://pypi.org/pypi/micro-cc/json", timeout=5)
         return json.loads(resp.read()).get("info", {}).get("version", "")
 
     try:
-        latest = await loop.run_in_executor(None, _fetch_latest)
+        latest = await asyncio.to_thread(_fetch_latest)
     except Exception:
-        return  # offline or PyPI unreachable — silently retry next start
+        return None  # offline or PyPI unreachable
 
     # Strict >: PyPI JSON can lag a fresh publish; a stale read must not look like a downgrade.
     if not latest or _version_tuple(latest) <= _version_tuple(current_version):
-        return
+        return ""
 
     app._update_available = latest
     app._static_hint_text()
+    return latest

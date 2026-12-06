@@ -168,10 +168,21 @@ async def cmd_exit(app):
 
 
 async def cmd_update(app):
+    from importlib.metadata import version as _pkg_version
+    from micro_cc.tui_native.self_update_ import _is_source_checkout, check_and_update
     app.prompt.clear()
-    if not app._update_available:
-        app._flash_status("+ already on the latest version")
+    if _is_source_checkout():
+        app._flash_status("~ running from a source checkout: git pull, then /reload", seconds=5)
         return
+    if not app._update_available:  # startup's check is stale in a long-open session: ask PyPI now
+        app._flash_status("~ checking for updates…", seconds=10)
+        latest = await check_and_update(app, _pkg_version("micro-cc"))
+        if latest is None:
+            app._flash_status("~ couldn't reach PyPI — check the connection and try /update again", seconds=5)
+            return
+        if not latest:
+            app._flash_status(f"+ already on the latest version ({_pkg_version('micro-cc')})")
+            return
     await _run_update(app)
 
 
