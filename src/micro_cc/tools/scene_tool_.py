@@ -8,7 +8,8 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
     """Play a live animation or a small game for the user right in the terminal, in any terminal: you write a frame
     program, it runs every frame (about 30 fps) and is drawn with braille dots, block pixels or characters. No images:
     maths per frame, like a demoscene. For anything that moves or plays: simulations, physics, data flowing, a
-    character the user steers. For a still picture use canvas_.
+    character the user steers, and live explorers the user drives (a service map with traffic flowing, picking a
+    node with the arrows to see its numbers; a timeline to scrub; a graph to walk). For a still picture use canvas_.
 
     code defines frame(c, t), drawing one frame on canvas c at t seconds; optionally setup(c), run once first (up
     to 3 s) to build the world. Keep state in module globals. math, random and np (numpy) are there; no imports.
