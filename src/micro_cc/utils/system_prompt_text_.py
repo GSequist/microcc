@@ -77,7 +77,8 @@ schema you were given. A call with args that don't match the schema fails
 and the error carries the schema, so retry from that.
 Do this when you need a capability you don't currently have: web research,
 browser, computer_use, message_session_ (list and message other live
-micro-cc sessions), etc.
+micro-cc sessions), chart_ / canvas_ (show the user a chart, a 3D surface or
+any SVG picture right in the terminal), etc.
 {s.get("orchestration", "")}
 
 ## Planning Tools

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from rich.console import Group
 from rich.text import Text
 
+from micro_cc.tui_native import cells_
 from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.diff_viewer_ import build_diff_lines
 from micro_cc.tui_native.glyphs_ import glyph
@@ -147,7 +148,7 @@ _SHOWN: dict = {}  # chart key -> (first drawn at, seconds it animates)
 
 def animating(msg: dict) -> bool:
     """True while this chart row is mid draw-in or spin, so its row must re-render every frame."""
-    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") == "chart_" else None
+    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") in ("chart_", "canvas_") else None
     return entry is not None and time.monotonic() - entry[0] < entry[1]
 
 
@@ -179,6 +180,41 @@ def _tool_call_chart(msg, r):
     if result is None or str(result).startswith("Error"):
         return _tool_call(msg, r)
     return Group(Text(""), _Chart(msg["input"], msg.get("id") or id(msg)), Text(""))
+
+
+_RASTERS: dict = {}  # (canvas key, width) -> svg_.render result; animation frames reuse it
+
+
+class _Canvas:
+    """A canvas_ SVG on the cell grid at the row's width; sweeps in like a chart."""
+
+    def __init__(self, inp: dict, key):
+        self.inp, self.key = inp, key
+
+    def __rich_console__(self, console, options):
+        from micro_cc.utils import svg_
+        width = max(16, options.max_width - 2)
+        raster = _RASTERS.get((self.key, width))
+        if raster is None:
+            if len(_RASTERS) > 32:
+                _RASTERS.clear()
+            raster = _RASTERS[(self.key, width)] = svg_.render(
+                self.inp["svg"], width, int(self.inp.get("rows") or 0), theme_store_.get("bg"), theme_store_.get("fg"))
+        born, _ = _SHOWN.setdefault(self.key, (time.monotonic(), DRAW_IN_S))
+        t = 1 - (1 - min(1.0, (time.monotonic() - born) / DRAW_IN_S)) ** 3
+        g = Grid(width)
+        if self.inp.get("title"):
+            g.put(0, 0, self.inp["title"], cells_.style(bold=True))
+        svg_.paint(raster, g, 0, 1 if self.inp.get("title") else 0, t=t)
+        for line in g.to_lines():
+            yield Text.from_ansi(line, no_wrap=True)
+
+
+def _tool_call_canvas(msg, r):
+    result = msg.get("result")
+    if result is None or str(result).startswith("Error"):
+        return _tool_call(msg, r)
+    return Group(Text(""), _Canvas(msg["input"], msg.get("id") or id(msg)), Text(""))
 
 
 def _tool_call_bash(msg, r):
@@ -277,6 +313,7 @@ BUILTIN = {
     "tool_call:bash_": _tool_call_bash,
     "tool_call:edit_": _tool_call_edit,
     "tool_call:chart_": _tool_call_chart,
+    "tool_call:canvas_": _tool_call_canvas,
     "error": _error,
     "mcp_auth": _mcp_auth,
     "approval": _approval,
