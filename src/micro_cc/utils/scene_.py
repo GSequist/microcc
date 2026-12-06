@@ -66,7 +66,7 @@ class Canvas:
         self.width = cols * (1 if self.mode == "blocks" else 2)
         self.height = rows * (2 if self.mode == "blocks" else 4)
         self.px = np.full((self.height, self.width), -1, np.int32)
-        self.texts: list[tuple[int, int, str, int, bool]] = []
+        self.texts: list[tuple[int, int, str, int, bool, bool]] = []
         self.bg = -1
         self.pressed: list[str] = []  # keys pressed since the last frame (interactive scenes)
         self._recent: dict[str, float] = {}  # key -> when it was last pressed
@@ -128,9 +128,10 @@ class Canvas:
         inside = (xs + 0.5 - cx) ** 2 + (ys + 0.5 - cy) ** 2 <= r * r
         self.px[y0:y1][inside] = _rgb(color)
 
-    def text(self, col, row, s, color="#ffffff", bold=False) -> None:
-        """Real text in cell coordinates (col, row), on top of the pixels."""
-        self.texts.append((int(col), int(row), str(s), _rgb(color), bool(bold)))
+    def text(self, col, row, s, color="#ffffff", bold=False, under=False) -> None:
+        """Real text in cell coordinates (col, row): over the pixels, or with under=True only in cells the pixels left
+        empty (a quiet glyph backdrop that never covers the subject)."""
+        self.texts.append((int(col), int(row), str(s), _rgb(color), bool(bold), bool(under)))
 
     def to_grid(self, g, x: int, y: int) -> None:
         """Pack the pixels into cells on Grid g at (x, y), then the text over them."""
@@ -183,6 +184,7 @@ class Canvas:
             bgs = np.full((R, C), -1, np.int32)
         styles: dict[tuple[int, int], int] = {}
         back = self.bg
+        fgs_free = lambda r, cc: 0 <= cc < C and int(fgs[r][cc]) < 0  # noqa: E731 - no pixel drew in this cell
         for row in range(R):
             yy = y + row
             if not g._has_row(yy):
@@ -199,11 +201,18 @@ class Canvas:
                     sid = styles[key] = cells_.style(fg="#%06x" % fg if fg >= 0 else None,
                                                      bg="#%06x" % key[1] if key[1] >= 0 else None)
                 row_c[x + col], row_s[x + col] = ch, sid
-        for col, row, s, color, bold in self.texts:
-            if 0 <= row < R:
-                g.put(x + col, y + row, s, cells_.style(fg="#%06x" % color if color >= 0 else None,
-                                                        bg="#%06x" % back if back >= 0 else None, bold=bold),
-                      clip=(x, y, C, R))
+        for col, row, s, color, bold, under in sorted(self.texts, key=lambda t_: not t_[5]):  # backdrop first
+            if not 0 <= row < R:
+                continue
+            sid = cells_.style(fg="#%06x" % color if color >= 0 else None, bg="#%06x" % back if back >= 0 else None, bold=bold)
+            if not under:
+                g.put(x + col, y + row, s, sid, clip=(x, y, C, R))
+                continue
+            row_c, row_s = g.ch[y + row], g.st[y + row]
+            for k, ch in enumerate(s):
+                cx = x + col + k
+                if x <= cx < x + min(C, g.width - x) and row_c[cx] == " " and fgs_free(row, col + k):
+                    row_c[cx], row_s[cx] = ch, sid
 
 
 def compile_frame(code: str):
@@ -215,6 +224,7 @@ def compile_frame(code: str):
     frame = env.get("frame")
     if not callable(frame):
         raise ValueError("define frame(c, t): it draws one frame on canvas c at t seconds")
+    frame.scene_setup = env.get("setup") if callable(env.get("setup")) else None  # optional setup(c), run once
     return frame
 
 
@@ -222,20 +232,34 @@ class _Slow(Exception):
     pass
 
 
+SETUP_BUDGET_S = 3.0  # setup(c) builds the world once: generous, but a runaway is still stopped
+
+
+def run_setup(frame, canvas: Canvas) -> None:
+    """Run the program's setup(c) once, if it has one, with SETUP_BUDGET_S to build its world."""
+    if frame.scene_setup is not None:
+        _guarded(frame.scene_setup, (canvas,), SETUP_BUDGET_S)
+
+
 def run_frame(frame, canvas: Canvas, t: float) -> None:
     """Draw one frame; on the main thread a frame over FRAME_BUDGET_S * 3 is interrupted (raises _Slow)."""
     canvas.clear()
+    _guarded(frame, (canvas, t), FRAME_BUDGET_S * 3)
+
+
+def _guarded(fn, args, seconds: float) -> None:
+    """fn(*args), interrupted with _Slow after seconds when on the main thread (the TUI's)."""
     if threading.current_thread() is not threading.main_thread():
-        frame(canvas, t)
+        fn(*args)
         return
 
     def stop(signum, stack):
         raise _Slow()
 
     prev = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, FRAME_BUDGET_S * 3)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        frame(canvas, t)
+        fn(*args)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, prev)

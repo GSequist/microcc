@@ -272,8 +272,10 @@ def scene_lines(msg: dict, width: int) -> list[str]:
                             "error": "", "strikes": 0}
         try:
             st["frame"] = scene_.compile_frame(inp["code"])
+            scene_.run_setup(st["frame"], st["canvas"])  # the program builds its world once, before frame one
         except Exception as e:
-            st["frame"], st["error"] = None, f"{type(e).__name__}: {e}"
+            slow = type(e).__name__ == "_Slow"
+            st["frame"], st["error"] = None, ("setup took over 3 s" if slow else f"{type(e).__name__}: {e}")
     interactive = bool(inp.get("interactive"))
     seconds = max(1, min(900 if interactive else 120, int(inp.get("seconds") or 20)))
     born, _ = _SHOWN.setdefault(key, (time.monotonic(), seconds))

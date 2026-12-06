@@ -66,6 +66,24 @@ class SceneTests(unittest.TestCase):
         self.assertGreater(dots[0], dots[1])
         self.assertGreater(dots[1], 0)
 
+    def test_setup_runs_once_and_backdrop_stays_under(self):
+        code = ("N = []\ndef setup(c):\n    N.append(1)\ndef frame(c, t):\n    c.set(0, 0, '#ffffff')\n"
+                "    c.text(0, 0, 'ab', '#333333', under=True)\n    c.text(0, 1, 'X', '#ffffff')\n")
+        frame = scenes.compile_frame(code)
+        c = scenes.Canvas(4, 2, "braille")
+        scenes.run_setup(frame, c)
+        for t in (0.0, 0.1):
+            scenes.run_frame(frame, c, t)
+        self.assertEqual(frame.__globals__["N"], [1])  # setup ran once, frames don't rerun it
+        g = Grid(4, 2)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(g.ch[0][0], chr(0x2800 + 0x01))  # the pixel keeps its cell: the backdrop goes under
+        self.assertEqual(g.ch[0][1], "b")                  # and fills the empty cell beside it
+        self.assertEqual(g.ch[1][0], "X")                  # normal text still sits on top
+        msg = {"type": "tool_call", "name": "scene_", "id": "slow1", "result": "Scene playing", "expanded": False,
+               "input": {"code": "def setup(c):\n    while True:\n        pass\ndef frame(c, t):\n    pass\n", "rows": 4}}
+        self.assertIn("setup took over 3 s", "".join(MessageRow(msg).render(40)))
+
     def test_numpy_allowed_other_imports_refused(self):
         frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
         scenes.run_frame(frame, scenes.Canvas(4, 2, "blocks"), 0.0)

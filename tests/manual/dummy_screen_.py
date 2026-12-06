@@ -207,7 +207,7 @@ def add_commands(app) -> None:
         """scene_ game: the ascii night village (tests/manual/scene_village.py), arrows walk, esc hands keys back."""
         from micro_cc.tools.scene_tool_ import scene_
         app.prompt.clear()
-        inp = {"code": (REPO / "tests" / "manual" / "scene_village.py").read_text(), "rows": 30, "mode": "dither",
+        inp = {"code": (REPO / "tests" / "manual" / "scene_village.py").read_text(), "rows": 30, "mode": "braille",
                "seconds": 600, "interactive": True}
         await app._mount_row({"type": "tool_call", "name": "scene_", "id": os.urandom(3).hex(), "input": inp,
                               "result": scene_(**inp)})
