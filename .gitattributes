@@ -1,0 +1,2 @@
+# shell scripts run inside WSL/Linux even from a Windows checkout: CRLF breaks sh (set: Illegal option -)
+*.sh text eol=lf
