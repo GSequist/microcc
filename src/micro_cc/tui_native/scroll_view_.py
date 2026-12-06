@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from micro_cc.tui_native.detect_images_ import find_kitty_image_spans, crop_kitty_image_line
 
 
 @dataclass
@@ -71,19 +70,6 @@ class ScrollView:
         window = full_lines[top: top + viewport_height]
         if len(window) < viewport_height:
             window = window + [""] * (viewport_height - len(window))
-        # Kitty image escape sequence lives on first row only; crop partial windows.
-        if any("\x1b_G" in line for line in full_lines):
-            for start, row_count in find_kitty_image_spans(full_lines):
-                end = start + row_count
-                if end <= top or start >= top + viewport_height:
-                    continue   # fully outside the window
-                if start >= top and end <= top + viewport_height:
-                    continue   # fully inside — the plain slice above is already correct
-                hidden_rows = max(0, top - start)
-                visible_rows = min(row_count - hidden_rows, viewport_height - max(0, start - top))
-                window_idx = max(0, start - top)
-                if 0 <= window_idx < len(window):
-                    window[window_idx] = crop_kitty_image_line(full_lines[start], hidden_rows, visible_rows)
         return window
 
     def find_component_at(self, row: int):

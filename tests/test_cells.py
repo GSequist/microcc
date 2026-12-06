@@ -64,14 +64,6 @@ class TestCells(unittest.TestCase):
         self.assertNotIn("tail", out)
         self.assertIn("\x1b[2J", diff(None, b))
 
-    def test_kitty_escape_rides_on_its_cell(self):
-        seq = "\x1b_Ga=T,i=77,q=2;AAAA\x1b\\"
-        g = Grid(10, 1)
-        g.blit((0, 0, 10, 1), [seq + "hi"])
-        self.assertEqual(g.images, {77})
-        self.assertTrue(g.to_lines()[0].startswith(seq))
-        self.assertEqual(g.row_text(0).rstrip(), "hi")
-
 
 if __name__ == "__main__":
     unittest.main()

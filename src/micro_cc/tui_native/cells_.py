@@ -1,7 +1,5 @@
 """Cell grid: draw text and boxes at (x, y) inside rects, take ANSI lines in, diff frames out to the tty."""
 
-import re
-
 from rich.cells import get_character_cell_size
 
 # Rect = (x, y, w, h). Style = int id into _STYLES; 0 is the terminal default.
@@ -151,7 +149,7 @@ def parse(line: str) -> tuple[list[str], list[int], int | None]:
             elif seq.startswith("\x1b]133;"):
                 pass  # shell-integration prompt marks: no place on a cell
             elif seq[1:2] in ("_", "]", "P"):
-                raw += seq  # kitty image, OSC: kept verbatim, written where its cell is
+                raw += seq  # other OSC / APC: kept verbatim, written where its cell is
             continue  # other CSI (cursor moves, erase) has no place in a cell
         i += 1
         if c < " ":
@@ -219,7 +217,6 @@ class Grid:
         self.ch: list[list[str]] = [[" "] * self.width for _ in range(height or 0)]
         self.st: list[list[int]] = [[0] * self.width for _ in range(height or 0)]
         self.caret: tuple[int, int] | None = None  # (x, y) of the focused caret
-        self.images: set[int] = set()  # kitty image ids placed this frame
 
     @property
     def height(self) -> int:
@@ -297,8 +294,6 @@ class Grid:
             chars, styles, caret = parse(line)
             if caret is not None:
                 self.caret = (x + caret, yy)
-            if "\x1b_G" in line:
-                self.images.update(kitty_ids(line))
             row_c, row_s = self.ch[yy], self.st[yy]
             if clear:
                 row_c[xa:xb] = [" "] * (xb - xa)
@@ -448,14 +443,6 @@ class Grid:
         return out
 
 
-_KITTY_CTRL = re.compile(r"\x1b_G([^;\x1b]*)")
-_KITTY_ID = re.compile(r"(?:^|,)i=(\d+)")
-
-
-def kitty_ids(line: str) -> set[int]:
-    return {int(m.group(1)) for ctrl in _KITTY_CTRL.findall(line) for m in [_KITTY_ID.search(ctrl)] if m}
-
-
 def _visible(cell: str) -> str:
     """A cell's character without the raw escapes riding on it."""
     i = 0
@@ -464,30 +451,8 @@ def _visible(cell: str) -> str:
     return cell[i:]
 
 
-_KITTY_CTRL_ALL = re.compile(r"\x1b_G([^;\x1b]*)")
-
-
-def _resend_as_placement(cell: str, sent: dict) -> str:
-    """A cell carrying a kitty image transmit (a=T): if the terminal already holds exactly this image under its id,
-    send only a placement (tiny) instead of the whole payload again. sent: id -> hash of the cell last transmitted."""
-    if "a=T" not in cell:
-        return cell
-    first = _KITTY_CTRL_ALL.search(cell[cell.find("a=T") - 3:])
-    params = dict(kv.split("=", 1) for kv in first.group(1).split(",") if "=" in kv) if first else {}
-    iid = params.get("i")
-    if not iid:
-        return cell
-    key = hash(cell)
-    if sent.get(iid) != key:
-        sent[iid] = key  # goes out whole this time
-        return cell
-    place = ",".join(f"{k}={params[k]}" for k in ("c", "r", "x", "y", "w", "h", "z") if k in params)
-    return f"\x1b_Ga=d,d=i,i={iid},q=2\x1b\\\x1b_Ga=p,i={iid},{place},C=1,q=2\x1b\\" + _visible(cell)
-
-
-def diff(prev: "Grid | None", cur: Grid, sent: dict | None = None) -> str:
-    """Bytes that turn prev's screen into cur's: only the changed span of each changed row; full repaint without prev.
-    sent tracks kitty images the terminal already holds, so a repeat costs a placement, not the payload."""
+def diff(prev: "Grid | None", cur: Grid) -> str:
+    """Bytes that turn prev's screen into cur's: only the changed span of each changed row; full repaint without prev."""
     full = prev is None or prev.width != cur.width or prev.height != cur.height
     out = ["\x1b[2J"] if full else []
     sid, link = -1, ""
@@ -526,8 +491,6 @@ def diff(prev: "Grid | None", cur: Grid, sent: dict | None = None) -> str:
                 if _STYLES[s][3] != link:
                     link = _STYLES[s][3]
                     out.append(f"\x1b]8;;{link}\x07")
-            if sent is not None and "\x1b_G" in c:
-                c = _resend_as_placement(c, sent)
             out.append(c)
             if len(c) > 2 and "\x1b" in c:
                 out.append(f"\x1b[{y + 1};{x + 2}H")  # an image escape may move the cursor: re-anchor

@@ -183,60 +183,35 @@ def _tool_call_chart(msg, r):
     return Group(Text(""), _Chart(msg["input"], msg.get("id") or id(msg)), Text(""))
 
 
-_CANVAS: dict = {}  # (canvas key, cols, real pixels) -> what the row shows; animation frames reuse it
-PIXEL_BUDGET = 900_000  # pixels a real-image frame may carry (about 1270 x 710)
+_CANVAS: dict = {}  # (canvas key, cols) -> what the row shows; animation frames reuse it
 
 
-def _canvas_source(msg: dict, cols: int, pixels: bool) -> dict:
-    """What a canvas_ row shows at cols: {rows, durs, get(k)}. get(k) is a PIL image with real pixels, else
-    (svg_.render/image result, frame index) for half-blocks. Animated SVG frames are sampled once and kept."""
+def _canvas_source(msg: dict, cols: int) -> dict:
+    """What a canvas_ row shows at cols: {rows, durs, get(k) -> (svg_.render/image result, frame index)}.
+    Animated SVG frames are sampled once and kept."""
     from micro_cc.utils import svg_
-    from micro_cc.tui_native.detect_images_ import get_cell_dimensions
-    inp, ck = msg["input"], (msg.get("id") or id(msg), cols, pixels)
+    inp, ck = msg["input"], (msg.get("id") or id(msg), cols)
     if ck in _CANVAS:
         return _CANVAS[ck]
     if len(_CANVAS) > 32:
         _CANVAS.clear()
     shown = re.match(r"Showing (.+) to the user:", str(msg.get("result") or ""))
     hint, bg, fg = int(inp.get("rows") or 0), theme_store_.get("bg"), theme_store_.get("fg")
-    doc = None if shown else svg_.parse(inp["svg"])
-    if pixels:
-        cell = get_cell_dimensions()
-        aspect = svg_.file_aspect(shown.group(1)) if shown else doc["view"][3] / doc["view"][2]
-        rows = hint or max(2, min(svg_.MAX_ROWS, -(-round(cols * cell.w * aspect) // round(cell.h))))
-        # The terminal scales the image onto c x r cells: send no more pixels than the cells show, the source has,
-        # or PIXEL_BUDGET allows (frames are sent whole the first time round).
-        W, H = round(cols * cell.w), round(rows * cell.h)
-        if shown:
-            sw, sh = svg_.file_size(shown.group(1))
-            W, H = min(W, sw), min(H, sh)
-        fit = min(1.0, (PIXEL_BUDGET / (W * H)) ** 0.5)
-        W, H = max(16, round(W * fit)), max(8, round(H * fit))
-    memo: dict = {}
-    if shown and pixels:
-        frames, durs = svg_.file_frames(shown.group(1), W, H)
-        get = frames.__getitem__
-    elif shown:
+    if shown:
         r = svg_.image(shown.group(1), cols, hint)
         rows, durs = r["rows"], r["durations"]
         get = lambda k: (r, k)  # noqa: E731
     else:
+        doc, memo = svg_.parse(inp["svg"]), {}
         n = max(1, min(4 * svg_.ANIM_FPS, round(doc["dur"] * svg_.ANIM_FPS)))
         durs = [doc["dur"] / n] * n if doc["dur"] else [0.0]
 
         def get(k):
             if k not in memo:
-                at = k * doc["dur"] / n
-                memo[k] = svg_.picture(doc, W, H, fg, at) if pixels else (svg_.render("", cols, hint, bg, fg, at, doc=doc), 0)
+                memo[k] = (svg_.render("", cols, hint, bg, fg, k * doc["dur"] / n, doc=doc), 0)
             return memo[k]
-        if not pixels:
-            rows = get(0)[0]["rows"]
-    src = _CANVAS[ck] = {"rows": rows, "durs": durs, "get": get, "ids": [], "b64": {}}
-    if pixels:
-        from micro_cc.tui_native.detect_images_ import allocate_image_id, register_kitty_image_metadata
-        src["ids"] = [allocate_image_id() for _ in durs]
-        for iid in src["ids"]:
-            register_kitty_image_metadata(iid, W, H)
+        rows = get(0)[0]["rows"]
+    src = _CANVAS[ck] = {"rows": rows, "durs": durs, "get": get}
     return src
 
 
@@ -253,30 +228,6 @@ def _frame_now(key, durs: list[float], loops: int) -> tuple[int, float]:
             if at < 0:
                 break
     return frame, 1.0 if plays else 1 - (1 - min(1.0, age / DRAW_IN_S)) ** 3
-
-
-def canvas_pixels(msg: dict, width: int) -> list[str] | None:
-    """A canvas_ row as a real image for terminals that show them (kitty graphics); None means draw it on cells.
-    The row always carries the full frame; the screen diff sends it once and only re-places it after."""
-    from micro_cc.tui_native.detect_images_ import detect_capabilities, encode_kitty
-    if detect_capabilities().images != "kitty":
-        return None
-    cols = max(16, width - 2)
-    try:
-        src = _canvas_source(msg, cols, pixels=True)
-    except Exception:
-        return None
-    frame, _ = _frame_now(msg.get("id") or id(msg), src["durs"], int(msg["input"].get("loops") or 3))
-    iid, rows = src["ids"][frame], src["rows"]
-    if frame not in src["b64"]:  # encode once; the screen diff sends it once and only places it after
-        import base64
-        import io
-        buf = io.BytesIO()
-        src["get"](frame).save(buf, "PNG")
-        src["b64"][frame] = base64.b64encode(buf.getvalue()).decode("ascii")
-    seq = encode_kitty(src["b64"][frame], cols, rows, iid)
-    title = [f"\x1b[1m{msg['input']['title']}\x1b[0m"] if msg["input"].get("title") else []
-    return [""] + title + [seq] + [""] * (rows - 1) + [""]
 
 
 _SCENES: dict = {}  # (scene key, cols) -> {frame, canvas, lines, error, strikes}
@@ -321,7 +272,7 @@ def scene_lines(msg: dict, width: int) -> list[str]:
 
 
 class _Canvas:
-    """A canvas_ row on cells (terminals without images): sweeps in like a chart, an animation plays its loops."""
+    """A canvas_ row on cells: sweeps in like a chart, an animation plays its loops."""
 
     def __init__(self, msg: dict):
         self.msg = msg
@@ -329,7 +280,7 @@ class _Canvas:
     def __rich_console__(self, console, options):
         from micro_cc.utils import svg_
         cols, inp = max(16, options.max_width - 2), self.msg["input"]
-        src = _canvas_source(self.msg, cols, pixels=False)
+        src = _canvas_source(self.msg, cols)
         frame, t = _frame_now(self.msg.get("id") or id(self.msg), src["durs"], int(inp.get("loops") or 3))
         result, index = src["get"](frame)
         g = Grid(cols)

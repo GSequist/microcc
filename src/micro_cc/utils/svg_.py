@@ -469,36 +469,20 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
     return {"px": px, "texts": cells, "rows": rows, "warnings": warnings, "dur": doc["dur"]}
 
 
-_FONTS = ("/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc",
-          "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "DejaVuSansMono.ttf")
-
-
-def _font(size: float, bold: bool):
-    from PIL import ImageFont
-    for path in _FONTS:
-        try:
-            return ImageFont.truetype(path, max(6, round(size)), index=1 if bold and path.endswith(".ttc") else 0)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=max(6, round(size)))
-
-
-def picture(doc: dict, W: int, H: int, fg: str, t: float = 0.0) -> Image.Image:
-    """Full-resolution form for terminals that show images: the document at time t as W x H RGBA, text in a real font."""
-    img, texts, _ = rasterize(doc, W, H, fg, t, ss=2)
-    draw = ImageDraw.Draw(img)
-    for x, y, body, color, bold, size, anchor in texts:
-        draw.text((x, y), body, fill=color + (255,), font=_font(size, bold), anchor={"middle": "ms", "end": "rs"}.get(anchor, "ls"))
-    return img
-
-
 MAX_FRAMES = 400
 
 
-def file_frames(path: str, W: int, H: int, resample=Image.LANCZOS) -> tuple[list[Image.Image], list[float]]:
-    """A picture file letterboxed into W x H RGBA (top-centred); a gif gives every frame (at most MAX_FRAMES) and its timing."""
+def _open(src) -> Image.Image:
+    """A picture from a file path or its bytes."""
+    import io
+    return Image.open(io.BytesIO(src) if isinstance(src, bytes) else src)
+
+
+def file_frames(src, W: int, H: int, resample=Image.LANCZOS) -> tuple[list[Image.Image], list[float]]:
+    """A picture (path or bytes) letterboxed into W x H RGBA (top-centred); a gif gives every frame (at most
+    MAX_FRAMES) and its timing."""
     from PIL import ImageSequence
-    with Image.open(path) as im:
+    with _open(src) as im:
         w, h = im.size
         fit = min(W / w, H / h)
         size = (max(1, round(w * fit)), max(1, round(h * fit)))
@@ -515,21 +499,15 @@ def file_frames(path: str, W: int, H: int, resample=Image.LANCZOS) -> tuple[list
     return frames, durations
 
 
-def file_size(path: str) -> tuple[int, int]:
-    with Image.open(path) as im:
-        return im.size
-
-
-def file_aspect(path: str) -> float:
-    w, h = file_size(path)
-    return h / w
-
-
-def image(path: str, cols: int, rows: int = 0) -> dict:
-    """Half-block form of a picture file: {frames: [uint8 RGBA arrays PH x PW], durations: [s], rows, texts: []}."""
+def image(src, cols: int, rows: int = 0) -> dict:
+    """Half-block form of a picture (path or bytes): {frames: [uint8 RGBA arrays PH x PW], durations: [s], rows,
+    texts: []}. rows caps the height; the picture keeps its aspect inside cols x rows."""
+    with _open(src) as im:
+        w, h = im.size
     PW = max(8, cols)
-    rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * file_aspect(path) / 2)))
-    frames, durations = file_frames(path, PW, 2 * rows, Image.BOX)
+    natural = math.ceil(PW * h / w / 2)
+    rows = max(2, min(MAX_ROWS, natural, rows or natural))
+    frames, durations = file_frames(src, PW, 2 * rows, Image.BOX)
     return {"frames": [np.asarray(f, dtype=np.uint8) for f in frames], "durations": durations, "rows": rows, "texts": []}
 
 

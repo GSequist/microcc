@@ -5,8 +5,8 @@ from micro_cc.utils import svg_
 
 def canvas_(svg: str = "", path: str = "", title: str = "", rows: int = 0, loops: int = 3, *, project_dir: str) -> str:
     """Draw anything for the user right in the terminal: write it as SVG, or show a picture file (png, jpg, webp,
-    gif: a gif plays). Terminals that show images (Ghostty, kitty, WezTerm, iTerm2) get it at full resolution;
-    others get two true-color pixels per cell. Use it when a picture explains better than words: illustrations,
+    gif: a gif plays). It is drawn in the terminal's cells, two true-color pixels per cell, in any terminal: think
+    poster or pixel art rather than fine detail. Use it when a picture explains better than words: illustrations,
     diagrams, schematics, maps, logos, UI mockups, geometry or physics. The user sees it; you get back its size
     and anything that was not drawn.
 

@@ -3,7 +3,6 @@
 import asyncio
 import functools
 import os
-import time
 
 from micro_cc.cache import state_store
 from micro_cc.claude_loop_ import GATEABLE_TOOLS
@@ -19,8 +18,6 @@ from micro_cc.models import catalog as model_catalog
 from micro_cc.models.providers import active_provider, any_configured
 from micro_cc.utils import hidden_prompts, command_registry, settings_store_, theme_store_
 from micro_cc.tui_native.glyphs_ import glyph
-from micro_cc.tui_native.detect_images_ import delete_all_kitty_images
-import sys
 from micro_cc.tui_native.option_panel_ import PanelItem
 from micro_cc.tui_native import login_ui_
 
@@ -50,10 +47,6 @@ async def cmd_clear(app):
         ss_dir = os.path.join(app._project_dir, ss_folder)
         if os.path.isdir(ss_dir):
             shutil.rmtree(ss_dir)
-    # Kitty images are composited separately; must be cleared explicitly to avoid orphaned pixels.
-    sys.stdout.write(delete_all_kitty_images())
-    sys.stdout.flush()
-    app.tui.kitty_sent.clear()  # the terminal holds no images now
     erase_token_stats(app._project_dir)
     app._flash_status("< all messages erased")
     app.prompt.clear()

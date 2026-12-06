@@ -149,22 +149,6 @@ class TestLayout(PaneCase):
         lines = mods_.render_pane("p", 40, 10, False)
         self.assertEqual([strip_terminal_sequences(l).strip()[-6:] for l in lines], ["a a a…", "second"])
 
-    def test_kitty_image_survives_beside_pane(self):
-        from micro_cc.tui_native.cells_ import kitty_ids
-        from micro_cc.tui_native.detect_images_ import encode_kitty
-        seq = encode_kitty("A" * 9000, 20, 3, 77)  # chunked transmit
-        class Img:
-            def render(self, width):
-                return ["text", seq, "", "", "after"]
-            def invalidate(self):
-                pass
-        self.app.main_split.left = ScrollView(Img(), follow="end", primary=True)
-        self.assertTrue(pane_.open_pane(self.app, "p"))
-        lines = frame(self.app)
-        self.assertEqual(set().union(*map(kitty_ids, lines)), {77})
-        self.assertTrue(lines[1].startswith(seq))  # placed at column 0, whole transmit kept
-        self.assertIn("│", strip_terminal_sequences(lines[1]))  # pane still stitched on the image row
-
     def test_grid_pane_and_animate(self):
         self._w("mods/pm/mod.py", "import time\nDRAWS = []\ndef register(on):\n    @on('pane', name='p')\n"
                 "    def draw(api, e, nxt):\n        DRAWS.append(1)\n        g = e['grid'](e['width'], e['height'])\n"

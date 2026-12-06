@@ -1,13 +1,11 @@
-"""Message row components with caching, image support, and streaming text."""
+"""Message row components with caching, images drawn on cells, and streaming text."""
 
 import base64
 import io
 import time
-from math import ceil
 
 from rich.console import Console
 from rich.text import Text
-from PIL import Image as PILImage
 
 from micro_cc import mods_
 from micro_cc.tui_native.md_render_ import render_md, rich_theme
@@ -16,12 +14,7 @@ from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.cells_ import Grid
-from micro_cc.tui_native.renderers_ import animating, canvas_pixels, render_msg, scene_lines
-from micro_cc.tui_native.detect_images_ import (
-    detect_capabilities, calculate_image_cell_size, encode_kitty,
-    get_cell_dimensions, allocate_image_id, image_fallback, ImageDimensions,
-    register_kitty_image_metadata,
-)
+from micro_cc.tui_native.renderers_ import animating, render_msg, scene_lines
 _ANSI_PLAIN_CACHE_MISS = object()
 
 
@@ -41,41 +34,7 @@ def _render_to_lines(renderable, width: int) -> list[str]:
     return buf.getvalue().split("\n")
 
 
-class Image:
-    """Re-encodes base64 image data as PNG and renders via Kitty protocol."""
-
-    # Avoid transmitting unnecessary resolution; no terminal displays >500px.
-    _MAX_DIMENSION_PX = 500
-    # Cap display to 60 cells to prevent images from dominating the layout.
-    _MAX_DISPLAY_WIDTH_CELLS = 60
-
-    def __init__(self, base64_data: str):
-        raw_bytes = base64.b64decode(base64_data)
-        with PILImage.open(io.BytesIO(raw_bytes)) as img:
-            img = img.convert("RGBA")
-            if max(img.size) > self._MAX_DIMENSION_PX:
-                scale = self._MAX_DIMENSION_PX / max(img.size)
-                img = img.resize((round(img.width * scale), round(img.height * scale)), PILImage.LANCZOS)
-            self.dims = ImageDimensions(*img.size)
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            self.encoded_data = base64.b64encode(buf.getvalue()).decode("ascii")
-        self.image_id = None
-
-    def render(self, width: int) -> list[str]:
-        caps = detect_capabilities()
-        if not caps.images:
-            return [image_fallback(self.dims)]  # "[Image: 800x600]"
-        max_width = max(1, min(width - 2, self._MAX_DISPLAY_WIDTH_CELLS))
-        cell_px = get_cell_dimensions()
-        # Cap height to prevent tall images from balloons past viewport (cells taller than wide).
-        max_height = max(1, ceil(max_width * cell_px.w / cell_px.h))
-        size = calculate_image_cell_size(self.dims, max_width, max_height, cell_px)
-        self.image_id = self.image_id or allocate_image_id()
-        # Register pixel dimensions for partial-window cropping; not recoverable from escape sequence.
-        register_kitty_image_metadata(self.image_id, self.dims.width, self.dims.height)
-        seq = encode_kitty(self.encoded_data, size.columns, size.rows, self.image_id)
-        return [seq] + [""] * (size.rows - 1)
+IMAGE_MAX_COLS, IMAGE_MAX_ROWS = 100, 30  # a picture result never takes over the screen
 
 
 class MessageRow:
@@ -85,7 +44,7 @@ class MessageRow:
         self._msg = msg
         self._cached_width: int | None = None
         self._cached_lines: list[str] | None = None
-        self._cached_image: Image | None = None
+        self._cached_image: dict | None = None  # an image result, decoded once onto half-block pixels
         self._live = False  # last render was mid-animation: draw again next frame
 
     def _build(self):
@@ -93,10 +52,16 @@ class MessageRow:
         return render_msg(self._msg)
 
     def _render_image_result(self, width: int) -> list[str]:
-        if self._cached_image is None:
-            self._cached_image = Image(self._msg["result"]["data"])
+        """An image a tool returned (read_ of a picture, a screenshot), drawn on cells like canvas_: any terminal."""
+        from micro_cc.utils import svg_
+        cols = max(8, min(width - 2, IMAGE_MAX_COLS))
+        if self._cached_image is None or self._cached_image["cols"] != cols:
+            data = base64.b64decode(self._msg["result"]["data"])
+            self._cached_image = {"cols": cols, "pic": svg_.image(data, cols, min(IMAGE_MAX_ROWS, svg_.MAX_ROWS))}
+        g = Grid(cols)
+        svg_.paint(self._cached_image["pic"], g, 0, 0)
         header = _render_to_lines(Text(f"{glyph('tool')} {self._msg['name']}", style="dim"), width)
-        return header + self._cached_image.render(width)
+        return header + g.to_lines()
 
     def render(self, width: int) -> list[str]:
         # Cache once per width; simple caching is the proven design for all row types.
@@ -110,8 +75,6 @@ class MessageRow:
             ok = self._msg["type"] == "tool_call" and result and not str(result).startswith("Error")
             if ok and self._msg.get("name") == "scene_":
                 lines = scene_lines(self._msg, width)  # the model's frame program, run for this moment, on cells
-            elif ok and self._msg.get("name") == "canvas_":
-                lines = canvas_pixels(self._msg, width)  # real pixels where the terminal shows images
             if lines is None:
                 lines = _render_to_lines(self._build(), width)
             self._live = self._msg.get("type") == "tool_call" and animating(self._msg)
