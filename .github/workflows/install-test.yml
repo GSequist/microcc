@@ -243,6 +243,8 @@ jobs:
           wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
           $p = ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -and $_ -ne $dir }) -join ';'
           [Environment]::SetEnvironmentVariable('Path', $p, 'User')
+          # the browser step ran the tool's python as root (playwright install-deps): root-owned files block uv's reinstall
+          wsl -d Ubuntu -u root -e sh -c 'chown -R runneradmin: /home/runneradmin/.local/share/uv'
           $env:MICROCC_INSTALL_SPEC = (Get-Location).Path
           foreach ($run in 1, 2) {
             $out = (powershell -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 2>&1 | Out-String); $code = $LASTEXITCODE
