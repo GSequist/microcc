@@ -633,14 +633,12 @@ class TuiAltScreen:
         width, height = self._terminal_size()
         width, height = max(1, width), max(1, height)
         self._content_cache = None
+        cells_.frame_no += 1
         if cells_.reset_styles_if_full():
             self.previous_screen = None  # its style ids are stale: repaint everything
 
         grid = Grid(width, height)
         draw_child(self.root, grid, (0, 0, width, height))  # every container paints its children into their rects
-        if self.search_query:
-            self._refresh_search_matches(width)
-            self.paint_search_hits(grid)
         for entry in sorted((e for e in self.overlay_stack if not e.hidden), key=lambda e: e.focus_order):
             w, _, _, max_height = entry.layout(width, height)
             overlay_lines = entry.component.render(w)[:max_height]
@@ -659,6 +657,3 @@ class TuiAltScreen:
         sys.stdout.write(BEGIN_SYNCHRONIZED_OUTPUT + buf + END_SYNCHRONIZED_OUTPUT)
         sys.stdout.flush()
         self.previous_screen = grid
-
-
-

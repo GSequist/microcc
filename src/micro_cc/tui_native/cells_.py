@@ -29,6 +29,7 @@ def _intern(key: tuple[str, str, int, str]) -> int:
     return sid
 
 
+frame_no = 0  # bumped once per screen frame: rows rendered twice in one frame (measure, draw) reuse the first
 STYLE_LIMIT = 60_000  # pictures and video add colors fast; past this the table is reset between frames
 
 

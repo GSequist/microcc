@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from micro_cc.tools.canvas_tool_ import canvas_  # noqa: E402
 from micro_cc.tools.search_tool_ import TOOL_CATALOG  # noqa: E402
 from micro_cc.tui_native.cells_ import Grid  # noqa: E402
+from micro_cc.tui_native import cells_  # noqa: E402
 from micro_cc.tui_native.message_row_ import MessageRow  # noqa: E402
 from micro_cc.utils import svg_  # noqa: E402
 
@@ -71,10 +72,12 @@ class CanvasTests(unittest.TestCase):
         first = row.render(60)
         self.assertTrue(renderers_.animating(msg))
         time.sleep(0.12)
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertNotEqual(row.render(60), first)  # next frame
         born, length = renderers_._SHOWN["gif1"]
         self.assertAlmostEqual(length, 0.6, places=2)  # 3 frames x 0.1 s x 2 loops
         renderers_._SHOWN["gif1"] = (born - length - 1, length)
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertEqual(row.render(60), first)  # rests on the first frame
         self.assertFalse(renderers_.animating(msg))
 
@@ -91,6 +94,7 @@ class CanvasTests(unittest.TestCase):
         first = row.render(80)
         self.assertTrue(renderers_.animating(msg))
         time.sleep(0.35)
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertNotEqual(row.render(80), first)  # the circle moved
 
     def test_image_results_draw_on_cells(self):

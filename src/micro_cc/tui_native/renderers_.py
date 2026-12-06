@@ -148,14 +148,46 @@ _SHOWN: dict = {}  # chart key -> (first drawn at, seconds it animates)
 
 
 def animating(msg: dict) -> bool:
-    """True while this chart row is mid draw-in or spin, so its row must re-render every frame."""
-    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") in ("chart_", "canvas_", "scene_") else None
-    return entry is not None and time.monotonic() - entry[0] < entry[1]
+    """True while this row is mid draw-in, spin or play, so it must re-render every frame (only one scene plays)."""
+    key = msg.get("id") or id(msg)
+    entry = _SHOWN.get(key) if msg.get("name") in ("chart_", "canvas_", "scene_") else None
+    if entry is None or (key in _PLAYING["scenes"] and key != _PLAYING["key"]):
+        return False
+    return time.monotonic() - entry[0] < entry[1]
 
 
 def any_animating() -> bool:
-    now = time.monotonic()
-    return any(now - born < length for born, length in _SHOWN.values())
+    now, playing, scenes = time.monotonic(), _PLAYING["key"], _PLAYING["scenes"]
+    return any(now - born < length for key, (born, length) in _SHOWN.items() if key not in scenes or key == playing)
+
+
+_PLAYING: dict = {"key": None, "paused": {}, "scenes": set()}  # the one scene that plays; paused key -> its t
+_STALE: set = set()  # scene rows whose cached picture is out of date (just paused or resumed)
+
+
+def stale(msg: dict) -> bool:
+    """True once after a scene row was paused or resumed, so its row redraws its note."""
+    key = msg.get("id") or id(msg)
+    if key in _STALE:
+        _STALE.discard(key)
+        return True
+    return False
+
+
+def _play(key, now: float) -> None:
+    """Make key the playing scene: the one playing now pauses where it is (its picture stays)."""
+    cur = _PLAYING["key"]
+    if cur is not None and cur != key and cur in _SHOWN:
+        born, length = _SHOWN[cur]
+        if now - born < length:
+            _PLAYING["paused"][cur] = now - born
+        _STALE.add(cur)
+        if _FOCUS["key"] == cur:
+            _FOCUS["key"] = None
+    _PLAYING["key"] = key
+    if key in _PLAYING["paused"]:
+        _SHOWN[key] = (now - _PLAYING["paused"].pop(key), _SHOWN[key][1])  # carry on from where it stopped
+    _STALE.add(key)
 
 
 class _Chart:
@@ -235,12 +267,20 @@ _FOCUS: dict = {"key": None, "keys": []}  # the interactive scene holding the ke
 
 
 def scene_click(msg: dict | None) -> bool:
-    """A click on a playing interactive scene gives it the keyboard; a click anywhere else takes it back."""
-    if msg and msg.get("name") == "scene_" and (msg.get("input") or {}).get("interactive") and animating(msg):
-        _FOCUS["key"], _FOCUS["keys"] = msg.get("id") or id(msg), []
-        return True
-    _FOCUS["key"] = None
-    return False
+    """A click on a scene plays it (resumes a paused one, replays a finished one); an interactive one also gets
+    the keyboard. A click anywhere else takes the keyboard back."""
+    key = (msg.get("id") or id(msg)) if msg and msg.get("name") == "scene_" else None
+    if key is None or key not in _SHOWN:
+        _FOCUS["key"] = None
+        return False
+    now = time.monotonic()
+    born, length = _SHOWN[key]
+    if key != _PLAYING["key"] or now - born >= length:
+        if key not in _PLAYING["paused"] and now - born >= length:
+            _SHOWN[key] = (now, length)  # it had finished: play it again
+        _play(key, now)
+    _FOCUS["key"], _FOCUS["keys"] = (key, []) if (msg.get("input") or {}).get("interactive") else (None, [])
+    return True
 
 
 def scene_route_key(key_id: str) -> bool:
@@ -278,9 +318,16 @@ def scene_lines(msg: dict, width: int) -> list[str]:
             st["frame"], st["error"] = None, ("setup took over 3 s" if slow else f"{type(e).__name__}: {e}")
     interactive = bool(inp.get("interactive"))
     seconds = max(1, min(900 if interactive else 120, int(inp.get("seconds") or 20)))
-    born, _ = _SHOWN.setdefault(key, (time.monotonic(), seconds))
     now = time.monotonic()
+    if key not in _SHOWN:  # a new scene starts playing; the one playing before pauses
+        _SHOWN[key] = (now, seconds)
+        _PLAYING["scenes"].add(key)
+        _play(key, now)
+    born, _ = _SHOWN[key]
     t = min(now - born, seconds)
+    if key != _PLAYING["key"]:  # paused: keep the last picture, run nothing
+        note = "scene stopped: " + st["error"] if st["error"] else ("paused · click to play" if t < seconds else "click to replay")
+        return [""] + st["lines"] + [f"\x1b[2;3m{note}\x1b[0m"] + [""]
     canvas = st["canvas"]
     canvas._now = t
     if _FOCUS["key"] == key:  # hand this frame the keys pressed since the last one

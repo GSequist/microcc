@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from micro_cc.tools.scene_tool_ import scene_  # noqa: E402
-from micro_cc.tui_native import renderers_  # noqa: E402
+from micro_cc.tui_native import cells_, renderers_  # noqa: E402
 from micro_cc.tui_native.cells_ import Grid  # noqa: E402
 from micro_cc.tui_native.message_row_ import MessageRow  # noqa: E402
 from micro_cc.utils import scene_ as scenes  # noqa: E402
@@ -115,6 +115,29 @@ class SceneTests(unittest.TestCase):
         c.to_grid(g, 0, 0)
         self.assertTrue(set(g.ch[0]) <= set("zZN"))
 
+    def test_one_scene_plays_and_each_frame_runs_once(self):
+        code = "CALLS = []\ndef frame(c, t):\n    CALLS.append(t)\n    c.set(t * 50 % c.width, 0, '#ffffff')\n"
+        a = {"type": "tool_call", "name": "scene_", "id": "pa", "result": "Scene playing", "expanded": False,
+             "input": {"code": code, "rows": 4, "seconds": 60}}
+        b = {**a, "id": "pb"}
+        ra, rb = MessageRow(a), MessageRow(b)
+        cells_.frame_no += 1
+        ra.render(40)
+        rb.render(40)  # the newer scene takes over
+        self.assertFalse(renderers_.animating(a))
+        self.assertTrue(renderers_.animating(b))
+        self.assertIn("paused · click to play", "".join(ra.render(40)))
+        calls = renderers_._SCENES[("pb", 38)]["frame"].__globals__["CALLS"]
+        cells_.frame_no += 1
+        before = len(calls)
+        rb.render(40)
+        rb.render(40)  # measure, then draw: same frame, one run
+        self.assertEqual(len(calls), before + 1)
+        self.assertTrue(renderers_.scene_click(a))  # click the paused one: it resumes, the other pauses
+        self.assertTrue(renderers_.animating(a))
+        self.assertFalse(renderers_.animating(b))
+        self.assertIn("paused", "".join(rb.render(40)))
+
     def test_numpy_allowed_other_imports_refused(self):
         frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
         scenes.run_frame(frame, scenes.Canvas(4, 2, "blocks"), 0.0)
@@ -134,6 +157,7 @@ class SceneTests(unittest.TestCase):
         self.assertIn("click the scene to play", "".join(row.render(40)))
         self.assertTrue(renderers_.scene_click(game))          # a click gives it the keyboard
         self.assertTrue(renderers_.scene_route_key("left"))
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertIn("left", "".join(row.render(40)))         # and its next frame sees the key
         self.assertTrue(renderers_.scene_route_key("escape"))  # esc hands it back...
         self.assertFalse(renderers_.scene_route_key("a"))      # ...so keys go to the prompt again
@@ -164,11 +188,13 @@ class SceneTests(unittest.TestCase):
         first = row.render(60)
         self.assertTrue(renderers_.animating(msg))
         time.sleep(0.15)
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertNotEqual(row.render(60), first)  # the wave moved
         bad = {**msg, "id": "sc2", "input": {**msg["input"], "code": "def frame(c, t):\n    if t > 0.05:\n        raise ValueError('boom')\n    c.set(0, 0, '#fff')\n"}}
         row = MessageRow(bad)
         row.render(60)
         time.sleep(0.1)
+        cells_.frame_no += 1  # the screen drew a new frame
         self.assertIn("scene stopped: ValueError: boom", "".join(row.render(60)))
         self.assertFalse(renderers_.animating(bad))
 

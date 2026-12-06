@@ -207,6 +207,11 @@ export function ToolCall({ part, onApproval }: ToolCallProps) {
         )}
       </div>
 
+      {/* scene_: a live program drawn on terminal cells every frame; the browser can't run it */}
+      {isComplete && toolName === 'scene_' && !outputStr.startsWith('Error') && (
+        <div className="mt-1 pl-6 text-xs text-muted-foreground">▶ a live scene: it plays in the terminal</div>
+      )}
+
       {/* chart_ / canvas_: the picture itself, like the TUI shows it */}
       {isComplete && (toolName === 'chart_' || toolName === 'canvas_') && !outputStr.startsWith('Error') && (
         <ToolPicture toolName={toolName} input={input} />

@@ -14,7 +14,8 @@ from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.cells_ import Grid
-from micro_cc.tui_native.renderers_ import animating, render_msg, scene_lines
+from micro_cc.tui_native import cells_
+from micro_cc.tui_native.renderers_ import animating, render_msg, scene_lines, stale
 _ANSI_PLAIN_CACHE_MISS = object()
 
 
@@ -46,6 +47,7 @@ class MessageRow:
         self._cached_lines: list[str] | None = None
         self._cached_image: dict | None = None  # an image result, decoded once onto half-block pixels
         self._live = False  # last render was mid-animation: draw again next frame
+        self._frame = -1  # the screen frame it last rendered in
 
     def _build(self):
         """Rich renderable for the msg via the renderer registry."""
@@ -65,8 +67,11 @@ class MessageRow:
 
     def render(self, width: int) -> list[str]:
         # Cache once per width; simple caching is the proven design for all row types.
-        if self._cached_width == width and self._cached_lines is not None and not self._live:
-            return self._cached_lines
+        changed = stale(self._msg)  # read every call: it clears itself
+        if self._cached_width == width and self._cached_lines is not None \
+                and (not self._live or self._frame == cells_.frame_no) and not changed:
+            return self._cached_lines  # still, or already drawn this frame (measure, then draw)
+        self._frame = cells_.frame_no
         result = self._msg.get("result")
         if self._msg["type"] == "tool_call" and isinstance(result, dict) and result.get("type") == "image":
             lines = self._render_image_result(width)

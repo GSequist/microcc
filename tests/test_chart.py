@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from micro_cc.tools.chart_tool_ import chart_
 from micro_cc.tools.search_tool_ import TOOL_CATALOG
+from micro_cc.tui_native import cells_  # noqa: E402
 from micro_cc.tui_native.message_row_ import MessageRow
 from micro_cc.utils import chart_ as draw_mod
 
@@ -62,6 +63,7 @@ class ChartTests(unittest.TestCase):
         self.assertTrue(renderers_.animating(msg) and row._live)
         born, length = renderers_._SHOWN["anim1"]
         renderers_._SHOWN["anim1"] = (born - length - 1, length)  # jump past the draw-in
+        cells_.frame_no += 1  # the screen drew a new frame
         final = row.render(80)  # last live frame re-renders at rest
         self.assertFalse(renderers_.animating(msg) or row._live)
         self.assertIs(row.render(80), final)  # cached from here on
