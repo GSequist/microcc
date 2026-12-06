@@ -14,7 +14,8 @@ if ! command -v uv >/dev/null 2>&1; then
     PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 fi
 
-uv tool install --python 3.12 --force micro-cc
+# MICROCC_INSTALL_SPEC (tests): a local checkout to install instead of the PyPI package
+uv tool install --python 3.12 --force ${MICROCC_INSTALL_SPEC:+--reinstall} "${MICROCC_INSTALL_SPEC:-micro-cc}"
 uv tool update-shell >/dev/null 2>&1 || true
 
 NEW="$(uv tool dir --bin)/microcc"

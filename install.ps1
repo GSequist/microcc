@@ -61,7 +61,12 @@ if (-not $distro) {
 }
 
 wsl -d $distro -u root -e sh -c "command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates)"
-wsl -d $distro -e sh -c "curl -fsSL $Raw | sh"
+if ($env:MICROCC_INSTALL_SPEC) {  # tests: install a local checkout with its own install.sh, not PyPI via GitHub
+    $src = (wsl -d $distro -e wslpath -u $env:MICROCC_INSTALL_SPEC | Out-String).Trim()
+    wsl -d $distro -e sh -c "MICROCC_INSTALL_SPEC=$src sh $src/install.sh"
+} else {
+    wsl -d $distro -e sh -c "curl -fsSL $Raw | sh"
+}
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Install failed inside WSL (see output above)."
     exit 1

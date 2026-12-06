@@ -231,3 +231,27 @@ jobs:
           $out51 = (powershell -NoProfile -Command "`$env:Path = '$env:Path'; microcc --relink 'C:\no such dir' 'C:\other'" 2>&1 | Out-String); Write-Host $out51
           if ($out51 -notmatch 'no micro-cc history') { throw "Windows PowerShell 5.1 -> microcc failed: $out51" }
           $global:LASTEXITCODE = 0
+      # the real install.ps1 under Windows PowerShell 5.1 (what irm | iex runs on most PCs), installing this commit
+      - name: install.ps1 sets up the launcher
+        shell: pwsh
+        env:
+          MICROCC_WSL_INSTALL: "0"
+        run: |
+          $dir = "$env:USERPROFILE\.micro-cc\bin"
+          # clean slate: no launcher, no cache, no PATH entry
+          Remove-Item -Force -ErrorAction SilentlyContinue "$dir\microcc.cmd"
+          wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
+          $p = ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -and $_ -ne $dir }) -join ';'
+          [Environment]::SetEnvironmentVariable('Path', $p, 'User')
+          $env:MICROCC_INSTALL_SPEC = (Get-Location).Path
+          foreach ($run in 1, 2) {
+            $out = (powershell -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 2>&1 | Out-String); $code = $LASTEXITCODE
+            Write-Host "run ${run}:`n$out"
+            if ($code -ne 0) { throw "install.ps1 run $run exited $code" }
+            $want = if ($run -eq 1) { 'Windows launcher: installed' } else { 'Windows launcher: up to date' }
+            if ($out -notmatch [regex]::Escape($want)) { throw "run ${run}: expected '$want'" }
+          }
+          if (-not (Test-Path "$dir\microcc.cmd")) { throw "microcc.cmd missing after install.ps1" }
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (@($user | Where-Object { $_ -eq $dir }).Count -ne 1) { throw "expected $dir once in user PATH: $($user -join ';')" }
+          $global:LASTEXITCODE = 0
