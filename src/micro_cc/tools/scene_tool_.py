@@ -22,11 +22,16 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
       c.background(color)     paint every cell, so it looks right in light and dark terminals
       c.text(col, row, s, color, bold=False)   crisp text in cell coordinates, over the pixels
       c.pressed, c.held(key)  interactive=True only: keys pressed since the last frame, and whether a key is down
-                              (names like "up", "down", "left", "right", "space", "enter", "w", "a", "s", "d")
-    Modes: braille = sharp lines, one color per cell (the first dot set wins: draw near things first). blocks = any
-    color per pixel: fills, gradients, sprites. ascii = each cell's 2 x 4 pixels become a character from
-    " .,:;-~=+*xX#%@" by how much is lit and how bright, in their average color: the ascii-shader look; shade with
-    light (darker = sparser characters) and draw dense pixels. Keep a frame under ~20 ms.
+                              (names like "up", "down", "left", "right", "space", "enter", "w", "a", "s", "d");
+                              the user clicks the scene to give it the keys, esc gives them back
+    Modes: dither = the richest picture: render a normal lit scene into the pixels and every braille dot lights by
+    its pixel's brightness (ordered dither), colored per cell: shading at 2 x 4 dots a cell, best for lit 3D, iso
+    worlds, landscapes, anything painterly. braille = sharp lines, one color per cell (the first dot set wins: draw
+    near things first). blocks = any color per pixel: fills, gradients, sprites. ascii = an ascii shader: you render a normal lit picture into the
+    pixels, it fills each cell by brightness (" .:;+ox%#@", dark falls to blank) and outlines silhouettes with
+    | - / \\ where brightness jumps. Light it like a stage, or it turns to noise: keep the background near black,
+    large surfaces dim and smooth, the main subject and a few highlights (windows, lamps, eyes) bright, and skip
+    fine high-contrast texture (grids, noise, stripes all become clutter). Keep a frame under ~20 ms.
 
     Example (a sine wave scrolling under a title):
         def frame(c, t):
@@ -39,13 +44,13 @@ def scene_(code: str, rows: int = 16, mode: str = "braille", seconds: int = 20, 
     Args:
         code: Python source defining frame(c, t).
         rows: terminal rows tall (4-60).
-        mode: "braille" (sharp lines), "blocks" (color fills) or "ascii" (ascii-shaded).
+        mode: "dither" (lit scenes), "braille" (sharp lines), "blocks" (color fills) or "ascii" (ascii-shaded).
         seconds: how long it plays (1-120, or up to 900 when interactive); then it rests on the last frame.
         title: short heading shown above it.
         interactive: the scene takes the keyboard while it plays (esc gives it back): for games.
     """
-    if mode not in ("braille", "blocks", "ascii"):
-        return 'Error: mode is "braille", "blocks" or "ascii"'
+    if mode not in ("braille", "blocks", "ascii", "dither"):
+        return 'Error: mode is "braille", "blocks", "ascii" or "dither"'
     try:
         frame = scenes.compile_frame(code)
         canvas = scenes.Canvas(100, max(4, min(60, rows)), mode)

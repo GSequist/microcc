@@ -39,15 +39,32 @@ class SceneTests(unittest.TestCase):
         c.to_grid(g, 0, 0)
         self.assertEqual(g.ch[0], ["▀"])
 
-    def test_ascii_picks_glyphs_by_coverage_and_brightness(self):
-        c = scenes.Canvas(3, 1, "ascii")
-        c.px[:, 0:2] = c.pack(255, 255, 255)  # cell 0: fully lit, white -> densest glyph
-        c.px[0, 2] = c.pack(255, 255, 255)    # cell 1: one dot of eight -> a sparse glyph
-        g = Grid(3, 1)
+    def test_ascii_fills_by_brightness_and_outlines_edges(self):
+        c = scenes.Canvas(5, 3, "ascii")
+        c.px[:] = c.pack(255, 255, 255)  # evenly lit: the densest fill, no edges anywhere
+        g = Grid(5, 3)
         c.to_grid(g, 0, 0)
-        self.assertEqual(g.ch[0][0], scenes.RAMP[-1])
-        self.assertIn(g.ch[0][1], scenes.RAMP[1:4])
-        self.assertEqual(g.ch[0][2], " ")
+        self.assertEqual(g.ch[1][2], scenes.RAMP[-1])
+        c.clear()
+        c.px[:, :4] = c.pack(255, 255, 255)  # a bright block beside the dark: its rim is an outline
+        g = Grid(5, 3)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(g.ch[1][1], "|")
+        c.clear()
+        c.px[:] = c.pack(20, 20, 25)  # a dim background stays blank: no clutter
+        g = Grid(5, 3)
+        c.to_grid(g, 0, 0)
+        self.assertEqual(set(g.ch[1]), {" "})
+
+    def test_dither_shades_with_dot_density(self):
+        c = scenes.Canvas(2, 1, "dither")
+        c.px[:, 0:2] = c.pack(250, 250, 250)  # bright: most dots on
+        c.px[:, 2:4] = c.pack(60, 60, 60)     # dim: few dots on, but the color brought up to full strength
+        g = Grid(2, 1)
+        c.to_grid(g, 0, 0)
+        dots = [bin(ord(ch) - 0x2800).count("1") for ch in g.ch[0]]
+        self.assertGreater(dots[0], dots[1])
+        self.assertGreater(dots[1], 0)
 
     def test_numpy_allowed_other_imports_refused(self):
         frame = scenes.compile_frame("def frame(c, t):\n    c.px[:] = c.pack(np.full(c.px.shape, 200), 0, 0)\n    assert (c.px >= 0).any()\n")
@@ -64,10 +81,16 @@ class SceneTests(unittest.TestCase):
                           "seconds": 60, "interactive": True}}
         row = MessageRow(game)
         row.render(40)
-        self.assertTrue(renderers_.scene_route_key("left"))  # the game has the keyboard
+        self.assertFalse(renderers_.scene_route_key("left"))  # not clicked yet: keys stay with the prompt
+        self.assertIn("click the scene to play", "".join(row.render(40)))
+        self.assertTrue(renderers_.scene_click(game))          # a click gives it the keyboard
+        self.assertTrue(renderers_.scene_route_key("left"))
         self.assertIn("left", "".join(row.render(40)))         # and its next frame sees the key
         self.assertTrue(renderers_.scene_route_key("escape"))  # esc hands it back...
         self.assertFalse(renderers_.scene_route_key("a"))      # ...so keys go to the prompt again
+        renderers_.scene_click(game)
+        self.assertFalse(renderers_.scene_click({"name": "bash_"}))  # a click elsewhere takes it back too
+        self.assertFalse(renderers_.scene_route_key("a"))
 
     def test_tool_runs_frames_and_reports_errors(self):
         self.assertIn("Scene playing", scene_(WAVE, rows=8))

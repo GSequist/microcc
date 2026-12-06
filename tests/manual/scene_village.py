@@ -68,7 +68,7 @@ def frame(c, t):
     road = (np.abs(V - 0.5) < 0.9) | (np.abs(U - 0.5) < 0.9)
     cu, cv = (U * 3) % 1, (V * 3) % 1
     mortar = (np.minimum(cu, 1 - cu) < 0.09) | (np.minimum(cv, 1 - cv) < 0.09)
-    stone = np.where(road, 1.0, 0.55) * np.where(mortar, 0.45, 1.0)
+    stone = np.where(road, 1.0, 0.55) * np.where(mortar, 0.82, 1.0)  # subtle: fine texture turns to noise in ascii
     grass = ~road
     base_r = np.where(grass, 28, 70) * stone
     base_g = np.where(grass, 52, 72) * stone
@@ -91,9 +91,9 @@ def frame(c, t):
                 def wall(s, tt, yy, xx, side=side, n=n, hu=hu, hv=hv):
                     lit = np.minimum(glow[yy, xx], 1.2)
                     tone = 0.62 if side == 0 else 1.0  # the moon lights the right-hand walls
-                    r = 105 * tone + lit * 90
-                    g = 110 * tone + lit * 60
-                    b = 150 * tone + lit * 30
+                    r = 70 * tone + lit * 70  # quiet fill: the outline and the lit windows carry the house
+                    g = 74 * tone + lit * 48
+                    b = 105 * tone + lit * 24
                     ws, wt = (s * n * 2) % 1, tt
                     window = (np.abs(ws - 0.5) < 0.22) & (wt > 0.38) & (wt < 0.72)
                     on = np.vectorize(lambda i: h(i + hu * 7, hv + side) > 0.3)(np.floor(s * n * 2)) if False else \

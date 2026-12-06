@@ -18,7 +18,10 @@ FRAME_BUDGET_S = 0.06  # a frame program slower than this, three times, stops th
 _SAFE = {k: getattr(builtins, k) for k in (
     "abs", "all", "any", "bool", "dict", "divmod", "enumerate", "filter", "float", "int", "isinstance", "len", "list",
     "map", "max", "min", "pow", "range", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip",
-    "ValueError", "ZeroDivisionError", "Exception")}
+    "ValueError", "ZeroDivisionError", "Exception", "slice", "iter", "next", "chr", "ord", "frozenset", "callable",
+    "hash", "format", "repr", "object", "super", "property", "staticmethod", "classmethod", "type", "__build_class__",
+    "IndexError", "KeyError", "TypeError", "StopIteration", "ArithmeticError", "AttributeError", "RuntimeError")}
+_SAFE["print"] = lambda *a, **k: None  # print would write over the screen: scenes draw, they don't print
 
 
 def _numpy_only_import(name, globals=None, locals=None, fromlist=(), level=0):
@@ -43,7 +46,11 @@ def _rgb(color) -> int:
     return (r << 16) | (g << 8) | b
 
 
-RAMP = " .,:;-~=+*xX#%@"  # ascii mode: a cell's character by how much of it is lit and how bright
+BAYER = (np.array([[0, 4], [6, 2], [1, 5], [7, 3]], np.float32) + 0.5) / 8  # ordered-dither thresholds, one braille cell
+RAMP = " .:;+ox%#@"  # ascii mode: a cell's fill by brightness, no directional glyphs (those mean edges)
+GAMMA = 1.8           # darks fall away fast, so backgrounds stay quiet and lit things carry the glyphs
+EDGE = 0.22           # brightness step between neighbouring cells that outlines a silhouette with | - / \
+EDGE_LIT = 0.18       # only where something is lit enough to have a silhouette: dim texture never draws lines
 HELD_S = 0.18  # a key counts as held this long after its last press (terminals repeat a held key)
 
 
@@ -54,7 +61,7 @@ class Canvas:
     c.px is an int32 numpy array (height, width) of 0xrrggbb, -1 = empty: write it directly for speed."""
 
     def __init__(self, cols: int, rows: int, mode: str = "braille"):
-        self.mode = mode if mode in ("braille", "blocks", "ascii") else "braille"
+        self.mode = mode if mode in ("braille", "blocks", "ascii", "dither") else "braille"
         self.cols, self.rows = cols, rows
         self.width = cols * (1 if self.mode == "blocks" else 2)
         self.height = rows * (2 if self.mode == "blocks" else 4)
@@ -137,22 +144,42 @@ class Canvas:
             bgs = np.where((top >= 0) & (bot >= 0), bot, -1)
         else:
             cells = lit.reshape(R, 4, C, 2)
-            if self.mode == "braille":
+            if self.mode == "dither":  # each dot lights where its pixel beats an ordered threshold: shading in dots
+                rgbs = [((np.where(lit, px, 0) >> s_) & 255).astype(np.float32) for s_ in (16, 8, 0)]
+                lum = (0.299 * rgbs[0] + 0.587 * rgbs[1] + 0.114 * rgbs[2]) / 255
+                on = lit & (lum ** 0.9 > np.tile(BAYER, (R, C)))
+                cells_on = on.reshape(R, 4, C, 2)
+                order = [cells_on[:, k >> 1, :, k & 1] for k in range(8)]
+                bits = sum(o.astype(np.int32) * d for o, d in zip(order, DOTS))
+                chars = np.where(bits > 0, np.vectorize(lambda b: chr(BRAILLE + b), otypes=[str])(bits), " ")
+                n = np.maximum(cells.sum(axis=(1, 3)), 1)  # the cell's average color, brought up to full strength
+                avg = [ch.reshape(R, 4, C, 2).sum(axis=(1, 3)) / n for ch in rgbs]
+                peak = np.maximum(np.maximum(avg[0], avg[1]), np.maximum(avg[2], 1)) / 255
+                fgs = np.where(bits > 0, self.pack(*(a / np.maximum(peak, 0.35) for a in avg)), -1)
+            elif self.mode == "braille":
                 order = [cells[:, k >> 1, :, k & 1] for k in range(8)]  # the dots in braille bit order
                 bits = sum(o.astype(np.int32) * d for o, d in zip(order, DOTS))
                 chars = np.where(bits > 0, np.vectorize(lambda b: chr(BRAILLE + b), otypes=[str])(bits), " ")
                 first = np.argmax(np.stack(order), axis=0)  # the first lit dot colors the cell
                 colors = px.reshape(R, 4, C, 2)
                 fgs = np.where(bits > 0, colors[np.arange(R)[:, None], (first >> 1), np.arange(C)[None, :], (first & 1)], -1)
-            else:  # ascii: coverage x brightness picks the glyph, the average lit color paints it
+            else:  # ascii shader: fill by brightness, silhouettes outlined by edge direction
                 n = cells.sum(axis=(1, 3))
                 p = np.where(lit, px, 0).reshape(R, 4, C, 2)
                 chan = [((p >> s_) & 255).sum(axis=(1, 3)) / np.maximum(n, 1) for s_ in (16, 8, 0)]
-                lum = (0.299 * chan[0] + 0.587 * chan[1] + 0.114 * chan[2]) / 255
-                level = np.clip((n / 8 * (0.25 + 0.75 * lum)) * (len(RAMP) - 1) + 0.5, 0, len(RAMP) - 1).astype(np.int32)
-                level = np.where(n > 0, np.maximum(level, 1), 0)
-                chars = np.array(list(RAMP))[level]
-                fgs = np.where(n > 0, self.pack(*chan), -1)
+                lum = (0.299 * chan[0] + 0.587 * chan[1] + 0.114 * chan[2]) / 255 * (n / 8)
+                tone = lum ** GAMMA
+                chars = np.array(list(RAMP))[np.clip(np.rint(tone * (len(RAMP) - 1)), 0, len(RAMP) - 1).astype(np.int32)]
+                q = np.pad(lum, 1, mode="edge")  # Sobel on cell brightness
+                gx = (q[:-2, 2:] + 2 * q[1:-1, 2:] + q[2:, 2:]) - (q[:-2, :-2] + 2 * q[1:-1, :-2] + q[2:, :-2])
+                gy = (q[2:, :-2] + 2 * q[2:, 1:-1] + q[2:, 2:]) - (q[:-2, :-2] + 2 * q[:-2, 1:-1] + q[:-2, 2:])
+                ax, ay = np.abs(gx), np.abs(gy)
+                bright = np.maximum(lum, np.max([q[:-2, 1:-1], q[2:, 1:-1], q[1:-1, :-2], q[1:-1, 2:]], axis=0))
+                edge = (np.hypot(gx, gy) > EDGE * 4) & (bright > EDGE_LIT)
+                direction = np.where(ax > 2 * ay, "|", np.where(ay > 2 * ax, "-", np.where(gx * gy > 0, "/", "\\")))
+                chars = np.where(edge, direction, chars)
+                lift = np.where(edge, 1.25, 1.0)[None]  # outlines a touch brighter than fills
+                fgs = np.where((n > 0) & (chars != " "), self.pack(*(np.minimum(255, ch * l) for ch, l in zip(chan, lift.repeat(3, 0)))), -1)
             bgs = np.full((R, C), -1, np.int32)
         styles: dict[tuple[int, int], int] = {}
         back = self.bg
@@ -183,7 +210,7 @@ def compile_frame(code: str):
     """The model's code -> its frame(c, t) function. Plain maths only: math, random and np (numpy), no imports."""
     if len(code) > MAX_CODE:
         raise ValueError(f"code is {len(code)} chars; keep it under {MAX_CODE}")
-    env = {"__builtins__": _SAFE, "math": math, "random": random, "np": np}
+    env = {"__builtins__": _SAFE, "__name__": "scene", "math": math, "random": random, "np": np}
     exec(compile(code, "<scene>", "exec"), env)  # noqa: S102 - the model's own drawing code, no builtins beyond _SAFE
     frame = env.get("frame")
     if not callable(frame):

@@ -234,8 +234,17 @@ _SCENES: dict = {}  # (scene key, cols) -> {frame, canvas, lines, error, strikes
 _FOCUS: dict = {"key": None, "keys": []}  # the interactive scene holding the keyboard, and keys it hasn't seen
 
 
+def scene_click(msg: dict | None) -> bool:
+    """A click on a playing interactive scene gives it the keyboard; a click anywhere else takes it back."""
+    if msg and msg.get("name") == "scene_" and (msg.get("input") or {}).get("interactive") and animating(msg):
+        _FOCUS["key"], _FOCUS["keys"] = msg.get("id") or id(msg), []
+        return True
+    _FOCUS["key"] = None
+    return False
+
+
 def scene_route_key(key_id: str) -> bool:
-    """While an interactive scene plays it takes the keyboard; esc (or the scene ending) gives it back."""
+    """The interactive scene that was clicked gets the keys while it plays; esc (or the scene ending) gives them back."""
     key = _FOCUS["key"]
     entry = _SHOWN.get(key) if key is not None else None
     if entry is None or time.monotonic() - entry[0] >= entry[1]:
@@ -267,8 +276,6 @@ def scene_lines(msg: dict, width: int) -> list[str]:
             st["frame"], st["error"] = None, f"{type(e).__name__}: {e}"
     interactive = bool(inp.get("interactive"))
     seconds = max(1, min(900 if interactive else 120, int(inp.get("seconds") or 20)))
-    if key not in _SHOWN and interactive:
-        _FOCUS["key"], _FOCUS["keys"] = key, []  # a new game takes the keyboard
     born, _ = _SHOWN.setdefault(key, (time.monotonic(), seconds))
     now = time.monotonic()
     t = min(now - born, seconds)
@@ -297,8 +304,9 @@ def scene_lines(msg: dict, width: int) -> list[str]:
         if st["error"]:
             _SHOWN[key] = (born, 0.0)  # stop asking for frames
     note = [f"\x1b[2;3mscene stopped: {st['error']}\x1b[0m"] if st["error"] else []
-    if not note and interactive and _FOCUS["key"] == key:
-        note = ["\x1b[2;3mthe scene has the keyboard · esc gives it back\x1b[0m"]
+    if not note and interactive and t < seconds:
+        note = ["\x1b[2;3mplaying: keys go to the scene · esc or a click elsewhere to stop\x1b[0m" if _FOCUS["key"] == key
+                else "\x1b[2;3mclick the scene to play\x1b[0m"]
     return [""] + st["lines"] + note + [""]
 
 

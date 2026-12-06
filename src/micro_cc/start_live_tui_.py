@@ -442,6 +442,9 @@ class MicroTui():
             # Click-to-expand: toggle expandable component on release without drag.
             if mouse["release"] and self.tui.get_selection_bounds() is None:
                 component = self.root.find_component_at(mouse["y"])
+                if renderers_.scene_click(getattr(component, "_msg", None)):  # an interactive scene: it takes the keys
+                    self.request_render()
+                    return
                 click_row = getattr(component, "click_row", None)
                 offset = self.root.find_offset(component) if click_row is not None else None
                 if offset is not None and click_row(mouse["y"] - offset):
