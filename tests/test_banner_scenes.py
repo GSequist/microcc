@@ -52,13 +52,16 @@ class SceneTests(ModsCase):
 
     def test_every_stack_keeps_the_logo_and_moves(self):
         base = text_of(make("off").render(W))
+        import random
         for setting in ("winter", "summer", "spring"):
-            shots = frames(make(setting), gap=0.2)
-            for row_base, row_scene in zip(base, text_of(shots[-1])):
-                for a, b in zip(row_base, row_scene):
-                    if a != " ":
-                        self.assertEqual(a, b, setting)  # every logo/tagline glyph survives
-            self.assertNotEqual(shots[0], shots[-1], setting)
+            random.seed(1)  # particle spawns are random: fix them so the test sees the same sky every run
+            shots = frames(make(setting), n=6, gap=0.2)
+            for shot in shots:
+                for row_base, row_scene in zip(base, text_of(shot)):
+                    for a, b in zip(row_base, row_scene):
+                        if a != " ":
+                            self.assertEqual(a, b, setting)  # every logo/tagline glyph survives
+            self.assertGreater(len({tuple(shot) for shot in shots}), 1, setting)  # something moved within a second
         self.assertAlmostEqual(make("hop").frame_s, 1 / 20)
         self.assertAlmostEqual(make("winter").frame_s, 0.1)
 

@@ -167,7 +167,8 @@ def crop_kitty_image_line(line: str, hidden_rows: int, visible_rows: int) -> str
         source_y = (height_px * hidden_rows) // total_rows
         source_end = -(-(height_px * (hidden_rows + cropped_rows)) // total_rows)   # ceil div
         source_height = max(1, min(height_px, source_end) - source_y)
-        kept = {k: v for k, v in params.items() if k not in ("y", "h", "r")}
+        # every control the placement had (a=T included: without it kitty transmits and shows nothing), new crop
+        kept = {k: v for k, v in (kv.split("=", 1) for kv in controls_str.split(",") if "=" in kv) if k not in ("y", "h", "r")}
         kept["y"], kept["h"], kept["r"] = source_y, source_height, cropped_rows
         new_controls = ",".join(f"{k}={v}" for k, v in kept.items())
         semi = line.find(";", start, end)

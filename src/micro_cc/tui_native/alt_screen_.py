@@ -262,6 +262,7 @@ class TuiAltScreen:
     def __init__(self, root: Component):
         self.root = root
         self.previous_screen: Grid | None = None  # last frame written; falsy forces a full repaint
+        self.kitty_sent: dict = {}  # image id -> hash of what the terminal holds for it (see cells_.diff)
         # Kitty image placements persist until explicitly deleted; evict ids no longer in the frame.
         self._visible_kitty_image_ids: set[int] = set()
 
@@ -654,9 +655,9 @@ class TuiAltScreen:
 
         # Kitty keeps a placement until told to drop it: evict ids that left the frame.
         prev = self.previous_screen or None
-        buf = cells_.diff(prev, grid)
+        buf = cells_.diff(prev, grid, self.kitty_sent)
         for evicted_id in self._visible_kitty_image_ids - grid.images:
-            buf = f"\x1b_Ga=d,d=I,i={evicted_id},q=2\x1b\\" + buf
+            buf = f"\x1b_Ga=d,d=i,i={evicted_id},q=2\x1b\\" + buf  # placement only: animation frames stay sent
         self._visible_kitty_image_ids = grid.images
         if grid.caret:
             buf += f"\x1b[{grid.caret[1] + 1};{min(width, grid.caret[0]) + 1}H\x1b[?25h"

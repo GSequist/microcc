@@ -43,6 +43,11 @@ class TestCells(unittest.TestCase):
         g.paste(src, (5, 2, 2, 5))
         self.assertEqual([g.row_text(y) for y in range(4)], ["        ", "        ", "     ## ", "     ## "])
 
+    def test_svg_keeps_every_background_under_a_text_run(self):
+        g = Grid(4, 1)
+        g.put(0, 0, "abcd", cells_.style(fg="#ffffff", bg="#102030"))
+        self.assertEqual(g.to_svg().count('fill="#102030"'), 4)
+
     def test_split_fixed_and_flex(self):
         self.assertEqual(split((0, 0, 10, 4), "cols", [3, -1, -1], gap=1), [(0, 0, 3, 4), (4, 0, 2, 4), (7, 0, 3, 4)])
         self.assertEqual(sum(r[3] for r in split((0, 0, 1, 7), "rows", [-1, -1, -1])), 7)

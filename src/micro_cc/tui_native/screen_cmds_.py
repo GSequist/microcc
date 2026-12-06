@@ -53,6 +53,7 @@ async def cmd_clear(app):
     # Kitty images are composited separately; must be cleared explicitly to avoid orphaned pixels.
     sys.stdout.write(delete_all_kitty_images())
     sys.stdout.flush()
+    app.tui.kitty_sent.clear()  # the terminal holds no images now
     erase_token_stats(app._project_dir)
     app._flash_status("< all messages erased")
     app.prompt.clear()

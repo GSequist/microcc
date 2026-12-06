@@ -221,37 +221,111 @@ def _shape(el, tag) -> list[tuple[list[tuple[float, float]], bool]]:
     return []
 
 
-def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#ffffff") -> dict:
-    """{px: rows of '#rrggbb'|None (2 per cell row), texts: [(col, row, text, '#rrggbb', bold)], rows, warnings}."""
+def parse(svg: str) -> dict:
+    """{root, view: (vx, vy, vw, vh), dur: seconds one loop of its <animate>s takes (0 = still)}."""
     if len(svg) > MAX_SVG:
         raise ValueError(f"svg is {len(svg)} chars; keep it under {MAX_SVG}")
     try:
         root = ET.fromstring(svg.strip())
     except ET.ParseError as e:
         raise ValueError(f"svg does not parse: {e}") from None
-    strip = lambda tag: tag.rsplit("}", 1)[-1]  # noqa: E731
-    if strip(root.tag) != "svg":
+    if _tag(root) != "svg":
         raise ValueError("root element must be <svg>")
     vb = [float(v) for v in _NUM.findall(root.get("viewBox") or "")]
     vw, vh = (vb[2], vb[3]) if len(vb) == 4 else (_num(root, "width", 100), _num(root, "height", 100))
-    vx, vy = (vb[0], vb[1]) if len(vb) == 4 else (0.0, 0.0)
     if vw <= 0 or vh <= 0:
         raise ValueError("viewBox / width / height must be positive")
-    PW = max(8, cols)
-    rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * vh / vw / 2)))
-    PH = 2 * rows
-    scale = min(PW / vw, PH / vh) * SS
+    durs = [_dur(el.get("dur")) for el in root.iter() if _tag(el) in _ANIM]
+    return {"root": root, "view": ((vb[0], vb[1]) if len(vb) == 4 else (0.0, 0.0)) + (vw, vh),
+            "dur": min(MAX_LOOP_S, max(durs, default=0.0))}
+
+
+def _tag(el) -> str:
+    return el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+
+
+_ANIM = ("animate", "animateTransform", "set")
+MAX_LOOP_S = 12.0
+ANIM_FPS = 15
+
+
+def _dur(v) -> float:
+    m = _NUM.match((v or "").strip())
+    if not m:
+        return 0.0
+    return float(m.group()) / (1000 if (v or "").strip().endswith("ms") else 1)
+
+
+def _mix_value(a: str, b: str, f: float) -> str:
+    """Interpolate two attribute values: numbers (or number lists) and colors; otherwise a step at the midpoint."""
+    if a.strip().startswith("#") and b.strip().startswith("#"):
+        ca, cb = _rgb(a, "#000000"), _rgb(b, "#000000")
+        if isinstance(ca, tuple) and isinstance(cb, tuple):
+            return "#%02x%02x%02x" % tuple(round(x + (y - x) * f) for x, y in zip(ca, cb))
+    na, nb = _NUM.findall(a), _NUM.findall(b)
+    if na and len(na) == len(nb):  # a is the template: path commands, commas, units and functions stay as written
+        mixed = iter(f"{float(x) + (float(y) - float(x)) * f:g}" for x, y in zip(na, nb))
+        return _NUM.sub(lambda _m: next(mixed), a)
+    return b if f >= 0.5 else a
+
+
+def _animated(el, t: float):
+    """(attribute overrides, extra transform) from el's <animate>/<animateTransform>/<set> children at time t."""
+    over, extra = {}, ""
+    for a in el:
+        kind = _tag(a)
+        if kind not in _ANIM:
+            continue
+        dur = _dur(a.get("dur")) or 1.0
+        rep = a.get("repeatCount", "1")
+        total = float("inf") if rep == "indefinite" else dur * (float(rep) if _NUM.fullmatch(rep.strip() or "x") else 1.0)
+        begin = _dur(a.get("begin"))
+        tt = t - begin
+        if tt < 0:
+            continue
+        if tt >= total:
+            if a.get("fill") != "freeze":
+                continue
+            p = 1.0
+        else:
+            p = (tt % dur) / dur
+        if kind == "set":
+            value = a.get("to", "")
+        else:
+            vals = [v for v in (a.get("values") or "").split(";") if v.strip()] or [v for v in (a.get("from"), a.get("to")) if v]
+            if not vals:
+                continue
+            if len(vals) == 1:
+                value = vals[0]
+            else:
+                seg = min(len(vals) - 2, int(p * (len(vals) - 1)))
+                value = _mix_value(vals[seg], vals[seg + 1], p * (len(vals) - 1) - seg)
+        if kind == "animateTransform":
+            step = f"{a.get('type', 'translate')}({value})"
+            extra = (extra + " " + step) if a.get("additive") == "sum" or extra else step
+            if a.get("additive") != "sum":
+                over["transform"] = ""  # replaces the element's own transform
+        else:
+            over[a.get("attributeName", "")] = value
+    return over, extra
+
+
+def rasterize(doc: dict, W: int, H: int, fg: str, t: float = 0.0, ss: int = SS):
+    """The document at time t fitted into W x H pixels: (RGBA image W x H, texts, warnings).
+    texts: [(x_px, y_px baseline, text, (r, g, b), bold, size_px, anchor)] in the same W x H space."""
+    root, (vx, vy, vw, vh) = doc["root"], doc["view"]
+    scale = min(W / vw, H / vh) * ss
     base_m = (scale, 0.0, 0.0, scale, -vx * scale, -vy * scale)
-    W, H = PW * SS, PH * SS
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    SW, SH = W * ss, H * ss
+    img = Image.new("RGBA", (SW, SH), (0, 0, 0, 0))
     fg_rgb, warnings, texts, grads, seen = _rgb(fg, fg), set(), [], {}, [0]
 
     for el in root.iter():  # gradients first, wherever they are defined
-        tag = strip(el.tag)
+        tag = _tag(el)
         if tag in ("linearGradient", "radialGradient") and el.get("id"):
             stops = []
             for s in el:
-                if strip(s.tag) == "stop":
+                if _tag(s) == "stop":
                     st = dict(kv.split(":", 1) for kv in (s.get("style") or "").split(";") if ":" in kv)
                     off = s.get("offset", "0")
                     stops.append((float(off[:-1]) / 100 if off.endswith("%") else float(off or 0),
@@ -274,14 +348,14 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
             if kind == "linearGradient":
                 x1, y1, x2, y2 = frac("x1", 0), frac("y1", 0), frac("x2", 1), frac("y2", 0)
                 dx, dy = x2 - x1, y2 - y1
-                t = ((u - x1) * dx + (v - y1) * dy) / max(1e-9, dx * dx + dy * dy)
+                tt = ((u - x1) * dx + (v - y1) * dy) / max(1e-9, dx * dx + dy * dy)
             else:
                 cx, cy, r = frac("cx", 0.5), frac("cy", 0.5), frac("r", 0.5)
-                t = np.sqrt((u - cx) ** 2 + (v - cy) ** 2) / max(1e-9, r)
-            t = np.clip(t, 0, 1)
+                tt = np.sqrt((u - cx) ** 2 + (v - cy) ** 2) / max(1e-9, r)
+            tt = np.clip(tt, 0, 1)
             offs = [s[0] for s in stops]
-            chans = [np.interp(t, offs, [s[1][k] for s in stops]) for k in range(3)]
-            op = np.interp(t, offs, [s[2] for s in stops])
+            chans = [np.interp(tt, offs, [s[1][k] for s in stops]) for k in range(3)]
+            op = np.interp(tt, offs, [s[2] for s in stops])
             layer = np.dstack(chans + [np.asarray(mask, np.float32) * op * alpha]).astype(np.uint8)
             img.alpha_composite(Image.fromarray(layer, "RGBA"), (x0, y0))
         else:
@@ -290,13 +364,20 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
             img.alpha_composite(layer, (x0, y0))
 
     def walk(el, m, inherited):
-        tag = strip(el.tag)
-        if tag in ("defs", "linearGradient", "radialGradient", "style", "title", "desc", "metadata", "clipPath", "mask", "symbol"):
+        tag = _tag(el)
+        if tag in ("defs", "linearGradient", "radialGradient", "style", "title", "desc", "metadata", "clipPath",
+                   "mask", "symbol") + _ANIM:
             return
         seen[0] += 1
         if seen[0] > MAX_ELEMENTS:
             warnings.add(f"stopped after {MAX_ELEMENTS} elements")
             return
+        over, extra = _animated(el, t)
+        if over or extra:  # a stand-in element carrying this frame's attribute values
+            shown = ET.Element(el.tag, {**el.attrib, **over})
+            shown.text = el.text
+            shown.extend(list(el))
+            el = shown
         style = dict(inherited)
         for k in ("fill", "stroke", "stroke-width", "opacity", "fill-opacity", "stroke-opacity", "fill-rule",
                   "font-size", "font-weight", "text-anchor"):
@@ -308,7 +389,7 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
                 style[k.strip()] = v.strip()
         own_opacity = float(style.pop("opacity", 1) or 1)
         style["_op"] = inherited.get("_op", 1.0) * own_opacity
-        m = _mul(m, _transform(el.get("transform", "")))
+        m = _mul(m, _transform((el.get("transform", "") + " " + extra).strip()))
         if tag in ("svg", "g", "a"):
             for child in el:
                 walk(child, m, style)
@@ -316,13 +397,12 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
         if tag == "text":
             x, y = _num(el, "x"), _num(el, "y")
             body = "".join(el.itertext()).strip()
-            px_x, px_y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
-            col, row = int(px_x / SS), int(px_y / SS / 2 - 0.5)
-            anchor = style.get("text-anchor", "start")
-            col -= len(body) // 2 if anchor == "middle" else len(body) if anchor == "end" else 0
             color = _rgb(style.get("fill", fg), fg)
-            texts.append((col, row, body, "#%02x%02x%02x" % (color if isinstance(color, tuple) else fg_rgb),
-                          str(style.get("font-weight", "")) in ("bold", "700", "800", "900")))
+            size_m = _NUM.match(str(style.get("font-size", "16")).strip())
+            texts.append(((m[0] * x + m[2] * y + m[4]) / ss, (m[1] * x + m[3] * y + m[5]) / ss, body,
+                          color if isinstance(color, tuple) else fg_rgb,
+                          str(style.get("font-weight", "")) in ("bold", "700", "800", "900"),
+                          float(size_m.group() if size_m else 16) * scale / ss, style.get("text-anchor", "start")))
             return
         subs = _shape(el, tag)
         if not subs:
@@ -337,7 +417,7 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
         sw_px = max(1, round(sw * math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))))
         pad = sw_px + 2
         x0, y0 = max(0, int(min(p[0] for p in allp)) - pad), max(0, int(min(p[1] for p in allp)) - pad)
-        x1, y1 = min(W, int(max(p[0] for p in allp)) + pad + 1), min(H, int(max(p[1] for p in allp)) + pad + 1)
+        x1, y1 = min(SW, int(max(p[0] for p in allp)) + pad + 1), min(SH, int(max(p[1] for p in allp)) + pad + 1)
         if x1 <= x0 or y1 <= y0:
             return
         local = [([(px - x0, py - y0) for px, py in pts], closed) for pts, closed in dev]
@@ -362,28 +442,65 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
             paint_mask(mask, (x0, y0), stroke, style["_op"] * float(style.get("stroke-opacity", 1) or 1))
 
     walk(root, base_m, {"fill": "currentColor"})
-    small = np.asarray(img.resize((PW, PH), Image.BOX), dtype=np.float32)
+    out = img.resize((W, H), Image.BOX) if ss > 1 else img
+    return out, texts, sorted(warnings)
+
+
+def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#ffffff", t: float = 0.0,
+           doc: dict | None = None) -> dict:
+    """Half-block form: {px: rows of '#rrggbb'|None (2 per cell row), texts: [(col, row, text, '#rrggbb', bold)],
+    rows, warnings, dur}. Text lands on cells, one character a pixel wide."""
+    doc = doc or parse(svg)
+    vw, vh = doc["view"][2], doc["view"][3]
+    PW = max(8, cols)
+    rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * vh / vw / 2)))
+    PH = 2 * rows
+    img, texts, warnings = rasterize(doc, PW, PH, fg, t)
+    small = np.asarray(img, dtype=np.float32)
     bgc = np.array(_rgb(bg, fg) or (0, 0, 0), np.float32)
     a = small[..., 3:4] / 255.0
     rgb = (small[..., :3] * a + bgc * (1 - a)) // 8 * 8 + 4  # 32 levels a channel: bounds the styles a picture adds
     show = small[..., 3] > 24
     px = [["#%02x%02x%02x" % tuple(int(min(255, c)) for c in rgb[y, x]) if show[y, x] else None for x in range(PW)] for y in range(PH)]
-    return {"px": px, "texts": texts, "rows": rows, "warnings": sorted(warnings)}
+    cells = []
+    for x, y, body, color, bold, _size, anchor in texts:
+        col = int(x) - (len(body) // 2 if anchor == "middle" else len(body) if anchor == "end" else 0)
+        cells.append((col, int(y / 2 - 0.5), body, "#%02x%02x%02x" % color, bold))
+    return {"px": px, "texts": cells, "rows": rows, "warnings": warnings, "dur": doc["dur"]}
+
+
+_FONTS = ("/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc",
+          "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "DejaVuSansMono.ttf")
+
+
+def _font(size: float, bold: bool):
+    from PIL import ImageFont
+    for path in _FONTS:
+        try:
+            return ImageFont.truetype(path, max(6, round(size)), index=1 if bold and path.endswith(".ttc") else 0)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=max(6, round(size)))
+
+
+def picture(doc: dict, W: int, H: int, fg: str, t: float = 0.0) -> Image.Image:
+    """Full-resolution form for terminals that show images: the document at time t as W x H RGBA, text in a real font."""
+    img, texts, _ = rasterize(doc, W, H, fg, t, ss=2)
+    draw = ImageDraw.Draw(img)
+    for x, y, body, color, bold, size, anchor in texts:
+        draw.text((x, y), body, fill=color + (255,), font=_font(size, bold), anchor={"middle": "ms", "end": "rs"}.get(anchor, "ls"))
+    return img
 
 
 MAX_FRAMES = 400
 
 
-def image(path: str, cols: int, rows: int = 0) -> dict:
-    """A picture file (png, jpg, webp, gif...) scaled onto half-block pixels; a gif keeps every frame.
-    {frames: [uint8 RGBA arrays PH x PW], durations: [s], rows, texts: []}."""
+def file_frames(path: str, W: int, H: int, resample=Image.LANCZOS) -> tuple[list[Image.Image], list[float]]:
+    """A picture file letterboxed into W x H RGBA (top-centred); a gif gives every frame (at most MAX_FRAMES) and its timing."""
     from PIL import ImageSequence
     with Image.open(path) as im:
         w, h = im.size
-        PW = max(8, cols)
-        rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * h / w / 2)))
-        PH = 2 * rows
-        fit = min(PW / w, PH / h)  # keep the aspect: letterbox inside PW x PH
+        fit = min(W / w, H / h)
         size = (max(1, round(w * fit)), max(1, round(h * fit)))
         n = getattr(im, "n_frames", 1)
         keep = set(range(0, n, max(1, math.ceil(n / MAX_FRAMES))))
@@ -391,11 +508,29 @@ def image(path: str, cols: int, rows: int = 0) -> dict:
         for i, fr in enumerate(ImageSequence.Iterator(im)):
             if i not in keep:
                 continue
-            canvas = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
-            canvas.paste(fr.convert("RGBA").resize(size, Image.BOX), ((PW - size[0]) // 2, 0))
-            frames.append(np.asarray(canvas, dtype=np.uint8))
+            canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            canvas.paste(fr.convert("RGBA").resize(size, resample), ((W - size[0]) // 2, 0))
+            frames.append(canvas)
             durations.append(max(0.02, (fr.info.get("duration") or 100) / 1000) * (n / len(keep)))
-    return {"frames": frames, "durations": durations, "rows": rows, "texts": []}
+    return frames, durations
+
+
+def file_size(path: str) -> tuple[int, int]:
+    with Image.open(path) as im:
+        return im.size
+
+
+def file_aspect(path: str) -> float:
+    w, h = file_size(path)
+    return h / w
+
+
+def image(path: str, cols: int, rows: int = 0) -> dict:
+    """Half-block form of a picture file: {frames: [uint8 RGBA arrays PH x PW], durations: [s], rows, texts: []}."""
+    PW = max(8, cols)
+    rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * file_aspect(path) / 2)))
+    frames, durations = file_frames(path, PW, 2 * rows, Image.BOX)
+    return {"frames": [np.asarray(f, dtype=np.uint8) for f in frames], "durations": durations, "rows": rows, "texts": []}
 
 
 def frame_px(arr) -> list[list[str | None]]:

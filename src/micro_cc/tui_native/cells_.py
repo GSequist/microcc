@@ -400,6 +400,10 @@ class Grid:
                     while run < self.width and self.st[y][run] == sid and self.ch[y][run] not in ("", "▀", "▄") \
                             and self.ch[y][run] not in _V_EIGHTHS + _H_EIGHTHS and not ("\u2800" < self.ch[y][run] <= "\u28ff"):
                         run += 1
+                    for k in range(x + 1, run):  # the run's other cells keep their own backgrounds
+                        bk = _STYLES[self.st[y][k]][1]
+                        if bk:
+                            out.append(f'<rect x="{k * cell_w}" y="{Y}" width="{cell_w}" height="{cell_h}" fill="{hexof(bk)}"/>')
                     body = "".join(self.ch[y][x:run]).rstrip()
                     body = body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                     weight = ' font-weight="bold"' if attrs & BOLD else ""
@@ -460,8 +464,30 @@ def _visible(cell: str) -> str:
     return cell[i:]
 
 
-def diff(prev: "Grid | None", cur: Grid) -> str:
-    """Bytes that turn prev's screen into cur's: only the changed span of each changed row; full repaint without prev."""
+_KITTY_CTRL_ALL = re.compile(r"\x1b_G([^;\x1b]*)")
+
+
+def _resend_as_placement(cell: str, sent: dict) -> str:
+    """A cell carrying a kitty image transmit (a=T): if the terminal already holds exactly this image under its id,
+    send only a placement (tiny) instead of the whole payload again. sent: id -> hash of the cell last transmitted."""
+    if "a=T" not in cell:
+        return cell
+    first = _KITTY_CTRL_ALL.search(cell[cell.find("a=T") - 3:])
+    params = dict(kv.split("=", 1) for kv in first.group(1).split(",") if "=" in kv) if first else {}
+    iid = params.get("i")
+    if not iid:
+        return cell
+    key = hash(cell)
+    if sent.get(iid) != key:
+        sent[iid] = key  # goes out whole this time
+        return cell
+    place = ",".join(f"{k}={params[k]}" for k in ("c", "r", "x", "y", "w", "h", "z") if k in params)
+    return f"\x1b_Ga=d,d=i,i={iid},q=2\x1b\\\x1b_Ga=p,i={iid},{place},C=1,q=2\x1b\\" + _visible(cell)
+
+
+def diff(prev: "Grid | None", cur: Grid, sent: dict | None = None) -> str:
+    """Bytes that turn prev's screen into cur's: only the changed span of each changed row; full repaint without prev.
+    sent tracks kitty images the terminal already holds, so a repeat costs a placement, not the payload."""
     full = prev is None or prev.width != cur.width or prev.height != cur.height
     out = ["\x1b[2J"] if full else []
     sid, link = -1, ""
@@ -500,6 +526,8 @@ def diff(prev: "Grid | None", cur: Grid) -> str:
                 if _STYLES[s][3] != link:
                     link = _STYLES[s][3]
                     out.append(f"\x1b]8;;{link}\x07")
+            if sent is not None and "\x1b_G" in c:
+                c = _resend_as_placement(c, sent)
             out.append(c)
             if len(c) > 2 and "\x1b" in c:
                 out.append(f"\x1b[{y + 1};{x + 2}H")  # an image escape may move the cursor: re-anchor

@@ -54,6 +54,15 @@ class CanvasTests(unittest.TestCase):
         self.assertIn("canvas_", TOOL_CATALOG)
         svg_.render('<svg viewBox="0 0 10 10"><path d="M 1 1 L 5 z 3"/></svg>', 20)  # malformed path: no crash
 
+    def setUp(self):
+        from micro_cc.tui_native import detect_images_
+        self._caps = detect_images_.detect_capabilities
+        detect_images_.detect_capabilities = lambda: detect_images_.Capabilities(images=None, true_color=True, hyperlinks=False)
+
+    def tearDown(self):
+        from micro_cc.tui_native import detect_images_
+        detect_images_.detect_capabilities = self._caps
+
     def test_gif_plays_its_frames_then_rests(self):
         import tempfile
         import time
@@ -77,6 +86,41 @@ class CanvasTests(unittest.TestCase):
         renderers_._SHOWN["gif1"] = (born - length - 1, length)
         self.assertEqual(row.render(60), first)  # rests on the first frame
         self.assertFalse(renderers_.animating(msg))
+
+    def test_real_pixels_send_each_frame_once(self):
+        """Image-capable terminal: a full-resolution picture; a frame goes over once, later only its placement."""
+        from micro_cc.tui_native import detect_images_, renderers_
+        detect_images_.detect_capabilities = lambda: detect_images_.Capabilities(images="kitty", true_color=True, hyperlinks=False)
+        anim = SVG.replace('<circle cx="50" cy="35" r="10" fill="#00ff00"/>',
+                           '<circle cx="50" cy="35" r="10" fill="#00ff00"><animate attributeName="cx" values="20;80;20" dur="1s" repeatCount="indefinite"/></circle>')
+        self.assertIn("animated (1s a loop)", canvas_(anim, project_dir="/"))
+        msg = {"type": "tool_call", "name": "canvas_", "id": "px1", "input": {"svg": anim, "loops": 1},
+               "result": "Canvas shown", "expanded": False}
+        first = renderers_.canvas_pixels(msg, 80)
+        self.assertIn("a=T,f=100", first[1])  # rows always carry the whole frame...
+        self.assertEqual(renderers_.canvas_pixels(msg, 80), first)  # ...and rendering twice is harmless
+        from micro_cc.tui_native.cells_ import Grid, diff
+        sent, g = {}, Grid(80, len(first))
+        g.blit((0, 0, 80, len(first)), first)
+        self.assertIn("a=T,f=100", diff(None, g, sent))  # the screen sends it once
+        again = diff(None, g, sent)
+        self.assertIn("a=p,", again)  # then only places it
+        self.assertNotIn("f=100", again)
+        born, length = renderers_._SHOWN["px1"]
+        renderers_._SHOWN["px1"] = (born - 0.5, length)  # half a loop later: another frame, another image
+        self.assertNotEqual(renderers_.canvas_pixels(msg, 80)[1], first[1])
+        src = next(v for k, v in renderers_._CANVAS.items() if k[0] == "px1")
+        self.assertEqual(len(src["durs"]), 15)  # 1 s sampled at 15 fps
+        self.assertNotEqual(src["get"](0).tobytes(), src["get"](7).tobytes())  # the circle moved
+
+    def test_cropping_a_scrolled_image_keeps_its_action(self):
+        # regression: the crop rewrite dropped a=T (non-numeric), so a partly scrolled image was sent but never shown
+        from micro_cc.tui_native.detect_images_ import crop_kitty_image_line, encode_kitty, register_kitty_image_metadata
+        register_kitty_image_metadata(901, 100, 100)
+        line = crop_kitty_image_line(encode_kitty("QUJD", 10, 10, 901), 3, 5)
+        self.assertIn("a=T", line)
+        self.assertIn("y=30", line)
+        self.assertIn("r=5", line)
 
     def test_row_renders(self):
         msg = {"type": "tool_call", "name": "canvas_", "id": "cv1", "input": {"svg": SVG, "title": "pic"},
