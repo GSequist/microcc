@@ -4,7 +4,7 @@
     python tests/manual/dummy_screen_.py
 
 Slash commands run for real (/model /login /theme /rewind /dangerous /subagents, ctrl+b for bgprocs).
-Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /endpoint /ambient. Plain text gets a canned reply.
+Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /turn /endpoint /ambient. Plain text gets a canned reply.
 """
 
 import asyncio
@@ -122,6 +122,57 @@ def add_commands(app) -> None:
         app.prompt.clear()
         await app._mount_row({"type": "tool_call", "name": "canvas_", "id": os.urandom(3).hex(), "input": CANVAS, "result": "Canvas shown."})
 
+    async def turn(_a):
+        """A scripted model turn through the real event handlers: think, bash, think, bash, think, answer."""
+        app.prompt.clear()
+        await app._mount_row({"type": "user", "content": "why does the build fail?"})
+        if app._loop_msgs is None:
+            app._loop_msgs = []  # no real loop here; the handlers persist this list
+        rows: dict = {}
+
+        async def ev(event):
+            try:
+                await etype_handler_.ETYPES[event["type"]](app, event, app.message_list, rows, {})
+            except BaseException:
+                import traceback
+                if os.environ.get("TURN_DEBUG"):
+                    open(os.environ["TURN_DEBUG"], "a").write(traceback.format_exc())
+                raise
+            app.request_render()
+            try:
+                await asyncio.sleep(0.05)
+            except BaseException:
+                import traceback
+                open(os.environ.get("TURN_DEBUG", os.devnull), "a").write("sleep interrupted:\n" + "".join(traceback.format_stack()))
+                raise
+            if os.environ.get("TURN_DEBUG"):
+                with open(os.environ["TURN_DEBUG"], "a") as f:
+                    f.write(f"after {event['type']}: " + " | ".join(
+                        f"{type(e.component).__name__}:{getattr(e.component, '_mode', '') or getattr(e.component, '_msg', {}).get('type', '')}"
+                        f"/{len(e.component.render(100))}" for e in app.message_list.entries[-4:]) + "\n")
+
+        async def think(text):
+            for word in text.split(" "):
+                await ev({"type": "thinking_delta", "content": word + " "})
+
+        for k, (thought, cmd, out) in enumerate([
+            ("First I should look at what changed recently in the build config.", "git log --oneline -3", "a1 bump deps\nb2 tweak ci"),
+            ("The deps bump is suspicious, let me check the lockfile diff.", "git diff b2 -- uv.lock", "- rich 14.0\n+ rich 15.0"),
+        ]):
+            await think(thought)
+            await ev({"type": "tool_use_start", "name": "bash_"})
+            if os.environ.get("TURN_APPROVE"):  # gated bash: the approval panel waits for enter
+                app._input_mode = "query_active"
+                await ev({"type": "approval_request", "id": f"t{k}", "name": "bash_", "input": {"command": cmd}, "approval": {}})
+            await ev({"type": "tool_call", "id": f"t{k}", "name": "bash_", "input": {"command": cmd}})
+            await ev({"type": "tool_result", "id": f"t{k}", "name": "bash_", "output": out})
+            await ev({"type": "turn_boundary"})
+        await think("rich 15 changed the console API, that matches the traceback.")
+        for word in "The build broke when rich went to 15: pin it to 14 or port the Console call.".split(" "):
+            await ev({"type": "text_delta", "content": word + " "})
+        await ev({"type": "final_text", "content": ""})
+        await ev({"type": "done"})
+
     async def endpoint(_app):
         names = list(ENDPOINTS)
         current = next((n for n in names if all(os.environ.get(k) for k in ENDPOINTS[n])), None)
@@ -148,6 +199,7 @@ def add_commands(app) -> None:
         "/chart": ("bar chart row, animates in", lambda a: chart(CHART)),
         "/surface": ("3D surface chart row, rises and spins", lambda a: chart(SURFACE)),
         "/canvas": ("canvas_ SVG drawing row, sweeps in", lambda a: canvas()),
+        "/turn": ("scripted turn: think, bash, think, bash, think, answer", turn),
         "/endpoint": ("cycle Anthropic / LiteLLM / Ollama", endpoint),
         "/ambient": ("toggle working / subagent / bgproc lines", ambient),
     }

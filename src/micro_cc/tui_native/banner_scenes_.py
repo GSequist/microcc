@@ -1,9 +1,9 @@
 """Banner scenes: layers drawn behind the logo, stacked by settings `banner_season` ("warp+torus", "winter", ...).
 
 A scene is fn(g, px, e): glyphs go on the Grid g, pixels into px (two rows per cell row, '#rrggbb' or None).
-e = {width, rows, t, dt, hue, colors, bg, fg, text, logo, free, state}: text is the banner's own text as a Grid
-(a scene may move it, as hop does), logo its bounding rect, free the rect right of it, state a dict kept for this
-layer across frames. The banner lays text over glyphs over px, with a one-cell halo around text kept clear.
+e = {width, rows, t, dt, hue, colors, bg, fg, text, logo, free, times, state}: text is the banner's own text as a Grid
+(a scene may move it, as hop does), logo its bounding rect, free the rect right of it, times how often to play
+(None = forever), state a dict kept for this layer across frames: set state["done"] when finished. The banner lays text over glyphs over px, with a one-cell halo around text kept clear.
 """
 
 import math
@@ -41,15 +41,21 @@ _MONTH_SEASON = {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring
                  6: "summer", 7: "summer", 8: "summer"}
 
 
-def layers(setting) -> list[str]:
-    """settings `banner_season` -> layer names: "auto" (season by month), "off", a name, "a+b" or a list."""
+def layers(setting) -> list[tuple[str, int | None]]:
+    """settings `banner_season` -> [(layer, times)]: "auto" (season by month), "off", a name, "a+b" or a list.
+    "hop:3" plays a layer 3 times, "hop:always" forever; without it a layer plays its default (SCENES) count."""
     if setting == "off" or setting == []:
         return []
     season = _MONTH_SEASON.get(time.localtime().tm_mon, "autumn")
-    if setting in (None, "", "auto"):
-        return [season]
-    names = setting if isinstance(setting, list) else str(setting).split("+")
-    return [season if n.strip() == "auto" else n.strip() for n in names if n.strip()]
+    names = [season] if setting in (None, "", "auto") else setting if isinstance(setting, list) else str(setting).split("+")
+    out = []
+    for raw in names:
+        name, _, times = raw.strip().partition(":")
+        name = season if name == "auto" else name
+        if name:
+            default = SCENES[name][2] if name in SCENES else None
+            out.append((name, None if times == "always" else int(times) if times.isdigit() else default))
+    return out
 
 
 def particles(g, px, e, s: Season) -> None:
@@ -94,11 +100,15 @@ def hop(g, px, e) -> None:
             room += 1
         st.update(m=(rows[0], len(rows), cut, min(3, room)) if rows and cut else None, sparks=[], peak=-1)
     if not st["m"]:
+        st["done"] = True  # a banner without the logo: nothing to hop
         return
     top, h, w, room = st["m"]
     block = [(text.ch[top + i][:w], text.st[top + i][:w]) for i in range(h)]
     period = 3.2
     n, p = int(t / period), t % period
+    if e["times"] is not None and n >= e["times"]:  # played out: the m rests where it belongs
+        p = 0.0
+        st["done"] = not st["sparks"]
     order, lift = list(range(h)), 0
     if 1.6 <= p < 1.75 or 2.62 <= p < 2.77:  # crouch before take-off, squash on landing: the middle row folds away
         order = [i for i in range(h) if i != h // 2]
@@ -131,8 +141,8 @@ def hop(g, px, e) -> None:
     st["sparks"] = alive
 
 
-# name -> (scene, frames per second it wants)
+# name -> (scene, frames per second it wants, times it plays by default: None = forever)
 SCENES = {
-    **{name: ((lambda g, px, e, s=s: particles(g, px, e, s)), 10) for name, s in SEASONS.items()},
-    "hop": (hop, 20),
+    **{name: ((lambda g, px, e, s=s: particles(g, px, e, s)), 10, None) for name, s in SEASONS.items()},
+    "hop": (hop, 20, 2),
 }

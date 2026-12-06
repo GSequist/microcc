@@ -185,6 +185,9 @@ def inset(rect, dx: int, dy: int | None = None) -> tuple[int, int, int, int]:
     return x + dx, y + dy, max(0, w - 2 * dx), max(0, h - 2 * dy)
 
 
+_V_EIGHTHS = "▁▂▃▄▅▆▇█"  # index + 1 eighths of a cell, from the bottom
+_H_EIGHTHS = "▏▎▍▌▋▊▉"  # index + 1 eighths of a cell, from the left
+
 _BORDERS = {
     "light": "┌┐└┘─│", "heavy": "┏┓┗┛━┃", "double": "╔╗╚╝═║", "round": "╭╮╰╯─│",
 }
@@ -340,6 +343,57 @@ class Grid:
         if not (0 <= y < len(self.ch)):
             return ""
         return "".join(_visible(c) if "\x1b" in c else c for c in self.ch[y])
+
+    def to_svg(self, cell_w: int = 8, cell_h: int = 16) -> str:
+        """The grid as SVG for a browser: pixels and blocks as rects, braille as dots, text in a monospace font.
+        The terminal's default color becomes currentColor, so the page's theme colors it."""
+        def hexof(params: str) -> str:
+            p = params.split(";")
+            return "#%02x%02x%02x" % tuple(int(v) for v in p[2:5]) if len(p) == 5 and p[1] == "2" else "currentColor"
+
+        out = []
+        for y in range(len(self.ch)):
+            Y, x = y * cell_h, 0
+            while x < self.width:
+                c, sid = self.ch[y][x], self.st[y][x]
+                fg_p, bg_p, attrs, _ = _STYLES[sid]
+                fg, X = hexof(fg_p) if fg_p else "currentColor", x * cell_w
+                op = ' opacity="0.55"' if attrs & DIM else ""
+                if bg_p:
+                    out.append(f'<rect x="{X}" y="{Y}" width="{cell_w}" height="{cell_h}" fill="{hexof(bg_p)}"/>')
+                if c in ("", " "):
+                    x += 1
+                    continue
+                c = _visible(c) if "\x1b" in c else c
+                if c in _V_EIGHTHS:  # bottom-up block: ▁..█, and ▀ the top half
+                    h = cell_h * _V_EIGHTHS.index(c) // 8
+                    out.append(f'<rect x="{X}" y="{Y + cell_h - h}" width="{cell_w}" height="{h}" fill="{fg}"{op}/>')
+                elif c == "▀":
+                    out.append(f'<rect x="{X}" y="{Y}" width="{cell_w}" height="{cell_h // 2}" fill="{fg}"{op}/>')
+                elif c in _H_EIGHTHS:  # left-to-right block: ▏..▉
+                    out.append(f'<rect x="{X}" y="{Y}" width="{cell_w * (_H_EIGHTHS.index(c) + 1) // 8}" height="{cell_h}" fill="{fg}"{op}/>')
+                elif "\u2800" < c <= "\u28ff":
+                    bits = ord(c) - 0x2800
+                    for dx, col in enumerate(((1, 2, 4, 64), (8, 16, 32, 128))):
+                        for dy, bit in enumerate(col):
+                            if bits & bit:
+                                out.append(f'<circle cx="{X + cell_w * (dx * 2 + 1) / 4}" cy="{Y + cell_h * (dy * 2 + 1) / 8}" r="{cell_w / 6:.1f}" fill="{fg}"{op}/>')
+                else:  # a run of text in one style
+                    run = x
+                    while run < self.width and self.st[y][run] == sid and self.ch[y][run] not in ("", "▀", "▄") \
+                            and self.ch[y][run] not in _V_EIGHTHS + _H_EIGHTHS and not ("\u2800" < self.ch[y][run] <= "\u28ff"):
+                        run += 1
+                    body = "".join(self.ch[y][x:run]).rstrip()
+                    body = body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                    weight = ' font-weight="bold"' if attrs & BOLD else ""
+                    out.append(f'<text x="{X}" y="{Y + cell_h * 0.78:.1f}" fill="{fg}"{op}{weight} xml:space="preserve">{body}</text>')
+                    x = max(run, x + 1)
+                    continue
+                x += 1
+        w, h = self.width * cell_w, len(self.ch) * cell_h
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
+                f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="{cell_h * 0.8:.0f}" shape-rendering="crispEdges">'
+                + "".join(out) + "</svg>")
 
     def to_lines(self) -> list[str]:
         """Serialize back to ANSI lines (trailing blanks trimmed) for components that live in line layouts."""

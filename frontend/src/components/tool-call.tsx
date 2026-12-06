@@ -54,6 +54,34 @@ const RISK: Record<Risk, { label: string; card: string; dot: string }> = {
   high: { label: 'High risk', card: 'border-red-500/40 bg-red-500/5', dot: 'bg-red-500' },
 };
 
+// ─── Pictures ────────────────────────────────────────────────────
+// canvas_ carries its own SVG; chart_ is drawn by the server on the TUI's cell
+// grid and returned as SVG. Both load through <img>, so no script in them runs.
+
+const svgSrc = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+function ToolPicture({ toolName, input }: { toolName: string; input: any }) {
+  const [chart, setChart] = useState<string | null>(null);
+  useEffect(() => {
+    if (toolName !== 'chart_' || !input) return;
+    let live = true;
+    fetch('/api/chart-svg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spec: input }) })
+      .then(r => (r.ok ? r.text() : null))
+      .then(svg => { if (live && svg) setChart(svg); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [toolName, input]);
+
+  const svg = toolName === 'canvas_' ? input?.svg : chart;
+  if (typeof svg !== 'string' || !svg) return null;
+  return (
+    <div className="mt-2">
+      {input?.title && <div className="mb-1 text-xs font-semibold text-foreground">{input.title}</div>}
+      <img src={svgSrc(svg)} alt={input?.title || toolName} className="max-w-full h-auto rounded-lg" />
+    </div>
+  );
+}
+
 // ─── ToolCall ────────────────────────────────────────────────────
 // Renders a single dynamic-tool part. Handles all states:
 //   input-streaming  → shimmer (args arriving, partially parsed input)
@@ -178,6 +206,11 @@ export function ToolCall({ part, onApproval }: ToolCallProps) {
           </button>
         )}
       </div>
+
+      {/* chart_ / canvas_: the picture itself, like the TUI shows it */}
+      {isComplete && (toolName === 'chart_' || toolName === 'canvas_') && !outputStr.startsWith('Error') && (
+        <ToolPicture toolName={toolName} input={input} />
+      )}
 
       {/* Progress — hairline baseline fill, no pill */}
       {isProgress && pct != null && (

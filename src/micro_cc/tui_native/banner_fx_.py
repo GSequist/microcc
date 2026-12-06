@@ -37,7 +37,7 @@ class AnimatedBanner:
 
     @property
     def frame_s(self) -> float:
-        fps = [banner_scenes_.SCENES[n][1] if n in banner_scenes_.SCENES else MOD_SCENE_FPS for n in self._layers]
+        fps = [banner_scenes_.SCENES[n][1] if n in banner_scenes_.SCENES else MOD_SCENE_FPS for n, _ in self._layers]
         return 1 / max(fps) if fps else FRAME_S
 
     def update(self, content: str, hue: str | None = None) -> None:
@@ -55,7 +55,8 @@ class AnimatedBanner:
         if mods_.has("render", component="banner"):
             return False  # a mod owns the banner: no fx, no repaints
         self._tick += 1
-        return bool(self._layers) or self._tagline_moving()
+        playing = any(not self._state.get(n, {}).get("done") for n, _ in self._layers)
+        return playing or self._tagline_moving()  # all layers played out and the tagline still: no repaints
 
     def _fx_tick(self) -> int:
         """Tagline clock in FRAME_S steps, whatever rate the banner is stepped at."""
@@ -111,8 +112,8 @@ class AnimatedBanner:
         e = {"width": width, "rows": rows, "t": now - self._start, "dt": dt, "hue": self._hue,
              "colors": list(theme_store_.get("banner_colors")), "bg": theme_store_.get("bg"), "fg": theme_store_.get("fg"),
              "text": logo, "logo": (0, 0, logo_w, rows), "free": free}
-        for name in self._layers:
-            e["state"] = self._state.setdefault(name, {})
+        for name, times in self._layers:
+            e["state"], e["times"] = self._state.setdefault(name, {}), times
             if name in banner_scenes_.SCENES:
                 banner_scenes_.SCENES[name][0](g, px, e)
             elif mods_.has("banner_scene", name=name):

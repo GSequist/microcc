@@ -154,6 +154,13 @@ class GuiTests(unittest.TestCase):
         s = self.client.get("/api/session").json()["session"]
         self.assertEqual((s["model"], s["dangerous"]), ("m-x", ["bash_"]))
 
+    def test_chart_svg_is_the_tui_chart(self):
+        spec = {"kind": "bar", "labels": ["a", "b"], "series": [{"name": "s", "values": [1, 3]}]}
+        r = self.client.post("/api/chart-svg", json={"spec": spec})
+        self.assertEqual(r.headers["content-type"], "image/svg+xml")
+        self.assertTrue(r.text.startswith("<svg") and "<rect" in r.text)
+        self.assertEqual(self.client.post("/api/chart-svg", json={"spec": {"kind": "pie"}}).status_code, 400)
+
     # ── history / files / commands ─────────────────────────────────
 
     def test_messages_rewind_and_files(self):

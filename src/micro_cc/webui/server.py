@@ -224,6 +224,22 @@ async def post_settings(request: Request):
     return {"ok": True}
 
 
+# ---- pictures for chart_ rows (canvas_ rows show their own svg)
+
+@app.post("/api/chart-svg")
+async def post_chart_svg(request: Request):
+    """A chart_ spec drawn on the cell grid exactly as the TUI does, as SVG."""
+    from micro_cc.tui_native.cells_ import Grid
+    from micro_cc.utils import chart_
+    spec = (await request.json()).get("spec") or {}
+    if err := chart_.validate(spec):
+        return JSONResponse({"error": err}, status_code=400)
+    palette, bg = chart_.theme_palette()
+    grid = Grid(100)
+    chart_.paint(spec, grid, 0, 0, grid.width, palette, bg)
+    return Response(grid.to_svg(), media_type="image/svg+xml")
+
+
 # ---- typing pause
 
 @app.post("/api/typing")

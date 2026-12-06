@@ -44,10 +44,10 @@ def frames(b, n=3, gap=0.02):
 class SceneTests(ModsCase):
     def test_setting_parses_to_layers(self):
         self.assertEqual(banner_scenes_.layers("off"), [])
-        self.assertEqual(banner_scenes_.layers("winter+hop"), ["winter", "hop"])
-        self.assertEqual(banner_scenes_.layers("hop+auto")[0], "hop")
-        self.assertIn(banner_scenes_.layers("hop+auto")[1], banner_scenes_.SEASONS)  # auto works inside a stack
-        self.assertEqual(banner_scenes_.layers(["spring", "hop"]), ["spring", "hop"])
+        self.assertEqual(banner_scenes_.layers("winter+hop"), [("winter", None), ("hop", 2)])  # hop plays twice by default
+        self.assertEqual(banner_scenes_.layers("hop:always+spring"), [("hop", None), ("spring", None)])
+        self.assertEqual(banner_scenes_.layers(["hop:5"]), [("hop", 5)])
+        self.assertIn(banner_scenes_.layers("hop+auto")[1][0], banner_scenes_.SEASONS)  # auto works inside a stack
         self.assertEqual(len(banner_scenes_.layers("auto")), 1)
 
     def test_every_stack_keeps_the_logo_and_moves(self):
@@ -74,6 +74,19 @@ class SceneTests(ModsCase):
         self.assertEqual(rows[4][:18], base[7][:18])
         for r in range(3, 8):
             self.assertEqual(rows[r][18:].rstrip(), base[r][18:].rstrip())
+
+    def test_hop_plays_its_count_then_the_banner_rests(self):
+        b = make("hop")
+        b._start = time.monotonic() - 3.2 * 2 - 0.5  # both hops are over
+        base = text_of(make("off").render(W))
+        for _ in range(3):
+            shot = frames(b, 1)[0]
+        self.assertEqual(text_of(shot)[3:8], base[3:8])
+        self.assertFalse(b.step())  # nothing moves any more: no repaints
+        b = make("hop:always")
+        b._start = time.monotonic() - 3.2 * 7 - 2.24  # eighth hop, mid-air
+        self.assertTrue(text_of(frames(b, 1)[0])[0].startswith("88,dPYba"))
+        self.assertTrue(b.step())
 
     def test_mod_scene_layers_in(self):
         self._w("mods/sky/mod.py", "def register(on):\n    @on('banner_scene', name='bar')\n"
