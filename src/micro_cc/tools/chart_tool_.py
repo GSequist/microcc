@@ -10,7 +10,7 @@ class ChartSeries(TypedDict):
 
 
 def chart_(
-    kind: Literal["line", "area", "scatter", "bar", "hbar", "histogram", "heatmap", "share"],
+    kind: Literal["line", "area", "scatter", "bar", "hbar", "histogram", "heatmap", "share", "surface"],
     series: List[ChartSeries],
     title: str = "",
     labels: Optional[List[str]] = None,
@@ -28,10 +28,12 @@ def chart_(
       histogram: raw numbers in series[0].values; bins optional.
       heatmap: one series per row, values across columns, labels name the columns.
       share: parts of a whole; labels + one series, values >= 0.
+      surface: a value over two dimensions as a shaded, rotating 3D surface; one series per row (y), values across
+        columns (x), all equal length, at most 80x80. Use height ~16 for room.
 
     Args:
         kind: chart type, see above.
-        series: list of {name, values, x?}; all series of bar/hbar/heatmap must be equally long.
+        series: list of {name, values, x?}; all series of bar/hbar/heatmap/surface must be equally long.
         title: short heading.
         labels: category or x-axis labels, one per value.
         split: line/area/scatter only: one panel per series with its own scale instead of sharing one axis.
@@ -42,8 +44,12 @@ def chart_(
     if err := charts.validate(spec):
         return f"Error: {err}"
     lines = []
-    for s in series[:1] if kind in ("histogram", "share") else series:
-        st = charts.stats(s, labels)
+    if kind == "surface":  # one line for the whole grid, not one per row
+        rows = [{"name": f"surface {len(series)}x{len(series[0]['values'])}", "values": [v for r in series for v in r["values"]]}]
+    else:
+        rows = series[:1] if kind in ("histogram", "share") else series
+    for s in rows:
+        st = charts.stats(s, labels if kind != "surface" else None)
         at = f" at {st['at']}" if st["at"] is not None else ""
         lines.append(
             f"{st['name']}: n={st['n']} max {charts.fmt(st['max'])}{at}, last {charts.fmt(st['last'])}, "

@@ -4,10 +4,11 @@
     python tests/manual/dummy_screen_.py
 
 Slash commands run for real (/model /login /theme /rewind /dangerous /subagents, ctrl+b for bgprocs).
-Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /endpoint /ambient. Plain text gets a canned reply.
+Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /endpoint /ambient. Plain text gets a canned reply.
 """
 
 import asyncio
+import math
 import os
 import sys
 import tempfile
@@ -58,6 +59,11 @@ ASK = [{"header": "db", "question": "Which database should the new service use f
 ASK_MULTI = [{"header": "env", "question": "Which environments should this deploy to?", "multiSelect": True,
               "options": [{"label": "dev", "description": "auto-deploys on merge"}, {"label": "staging"}, {"label": "prod", "description": "needs approval"}]}]
 ASK_FREE = [{"header": "name", "question": "What should the new branch be called?", "options": []}]
+CHART = {"kind": "bar", "title": "Deploys per region", "labels": ["fra", "iad", "sfo", "hnd", "syd", "gru"],
+         "series": [{"name": "ok", "values": [42, 61, 35, 28, 17, 22]}, {"name": "failed", "values": [3, 7, 2, 5, 1, 4]}]}
+SURFACE = {"kind": "surface", "title": "p95 latency, hour x region", "height": 16,
+           "series": [{"name": f"region {j}", "values": [60 + 40 * math.sin(i / 5) * math.cos(j / 4) + 30 * math.exp(-((i - 22) ** 2 + (j - 9) ** 2) / 25)
+                                                        for i in range(36)]} for j in range(20)]}
 ENDPOINTS = {"Anthropic": {"ANTHROPIC_API_KEY": "dummy"}, "LiteLLM": {"LITELLM_BASE_URL": "x", "LITELLM_API_KEY": "x"}, "Ollama": {"OLLAMA_BASE_URL": "x"}}
 _ENDPOINT_VARS = {k for env in ENDPOINTS.values() for k in env} | {"MICROCC_PROVIDER"}
 
@@ -92,6 +98,10 @@ def add_commands(app) -> None:
         app._input_mode = "idle"
         app._flash_status(f"approved: {approval['approved']}", seconds=6)
 
+    async def chart(spec):
+        app.prompt.clear()
+        await app._mount_row({"type": "tool_call", "name": "chart_", "id": os.urandom(3).hex(), "input": spec, "result": "Chart shown."})
+
     async def endpoint(_app):
         names = list(ENDPOINTS)
         current = next((n for n in names if all(os.environ.get(k) for k in ENDPOINTS[n])), None)
@@ -115,6 +125,8 @@ def add_commands(app) -> None:
         "/ask-free": ("question, freeform answer", lambda a: ask(ASK_FREE)),
         "/approve": ("approval panel, short input", lambda a: approve("bash_", {"command": "git push origin main"})),
         "/approve-long": ("approval panel, long input", lambda a: approve("write_", {"file_path": "/Users/george/dev/micro-cc/src/micro_cc/tui_native/option_panel_.py", "content": "x = 1\n" * 80})),
+        "/chart": ("bar chart row, animates in", lambda a: chart(CHART)),
+        "/surface": ("3D surface chart row, rises and spins", lambda a: chart(SURFACE)),
         "/endpoint": ("cycle Anthropic / LiteLLM / Ollama", endpoint),
         "/ambient": ("toggle working / subagent / bgproc lines", ambient),
     }

@@ -1,11 +1,13 @@
 """Builtin message renderers; mods wrap them via render(component="message")."""
 
 import copy
+import time
 from types import SimpleNamespace
 
 from rich.console import Group
 from rich.text import Text
 
+from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.diff_viewer_ import build_diff_lines
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.md_render_ import render_md
@@ -137,23 +139,47 @@ def _tool_call(msg, r, ansi_result=False):
     return Text(f"{glyph('tool')} {name} -> {preview} ({glyph('hint_expand')})", style="dim")
 
 
-class _Chart:
-    """Re-draws at whatever width the row is rendered with."""
+DRAW_IN_S = 0.9    # bars rise, lines sweep in and a surface lifts when a chart first shows
+SPIN_S = 10.0      # then a surface turns this long and comes to rest
+SPIN_RAD_S = 0.55  # surface yaw speed
+_SHOWN: dict = {}  # chart key -> (first drawn at, seconds it animates)
 
-    def __init__(self, spec: dict):
-        self.spec = spec
+
+def animating(msg: dict) -> bool:
+    """True while this chart row is mid draw-in or spin, so its row must re-render every frame."""
+    entry = _SHOWN.get(msg.get("id") or id(msg)) if msg.get("name") == "chart_" else None
+    return entry is not None and time.monotonic() - entry[0] < entry[1]
+
+
+def any_animating() -> bool:
+    now = time.monotonic()
+    return any(now - born < length for born, length in _SHOWN.values())
+
+
+class _Chart:
+    """Draws on a cell grid at the row's width; the first frames animate (see DRAW_IN_S / SPIN_S)."""
+
+    def __init__(self, spec: dict, key):
+        self.spec, self.key = spec, key
 
     def __rich_console__(self, console, options):
         c = theme_store_.get
         palette = [c(t) for t in ("accent", "info", "ok", "warn", "paused", "running")]
-        yield from chart_.draw(self.spec, options.max_width - 2, palette, c("bg"))
+        born, _ = _SHOWN.setdefault(self.key, (time.monotonic(), SPIN_S if self.spec["kind"] == "surface" else DRAW_IN_S))
+        age = time.monotonic() - born
+        t = 1 - (1 - min(1.0, age / DRAW_IN_S)) ** 3  # ease out
+        angle = chart_.REST_ANGLE + SPIN_RAD_S * (min(age, SPIN_S) - SPIN_S)  # lands exactly on the rest angle
+        g = Grid(max(24, options.max_width - 2))
+        chart_.paint(self.spec, g, 0, 0, g.width, palette, c("bg"), t=t, angle=angle)
+        for line in g.to_lines():
+            yield Text.from_ansi(line, no_wrap=True)
 
 
 def _tool_call_chart(msg, r):
     result = msg.get("result")
     if result is None or str(result).startswith("Error"):
         return _tool_call(msg, r)
-    return Group(Text(""), _Chart(msg["input"]), Text(""))
+    return Group(Text(""), _Chart(msg["input"], msg.get("id") or id(msg)), Text(""))
 
 
 def _tool_call_bash(msg, r):

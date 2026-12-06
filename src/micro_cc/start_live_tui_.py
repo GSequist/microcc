@@ -46,7 +46,7 @@ from micro_cc.claude_loop_ import claude_loop
 from collections import deque
 from micro_cc.tui_native.alt_screen_ import TuiAltScreen, ENTER_ALT_SCREEN, EXIT_ALT_SCREEN
 from micro_cc.tui_native.stack_ import HSplit, VStack
-from micro_cc.tui_native import pane_
+from micro_cc.tui_native import pane_, renderers_
 from micro_cc.tui_native.scroll_view_ import ScrollView
 from micro_cc.tui_native.message_row_ import MessageRow, StreamingRow, RichStatic, HRule
 from micro_cc.tui_native.prompt_input_ import PromptInput
@@ -296,6 +296,8 @@ class MicroTui():
             if self.tui.autoscroll_tick():
                 self._dirty = True
             if self._tick_stream():
+                self._dirty = True
+            if renderers_.any_animating():  # a chart is mid draw-in or spin
                 self._dirty = True
             if self._dirty:
                 try:

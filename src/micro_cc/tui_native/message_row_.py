@@ -15,7 +15,7 @@ from micro_cc.utils import subagent_notice_, theme_store_
 from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
 from micro_cc.tui_native.glyphs_ import glyph
-from micro_cc.tui_native.renderers_ import render_msg
+from micro_cc.tui_native.renderers_ import animating, render_msg
 from micro_cc.tui_native.detect_images_ import (
     detect_capabilities, calculate_image_cell_size, encode_kitty,
     get_cell_dimensions, allocate_image_id, image_fallback, ImageDimensions,
@@ -85,6 +85,7 @@ class MessageRow:
         self._cached_width: int | None = None
         self._cached_lines: list[str] | None = None
         self._cached_image: Image | None = None
+        self._live = False  # last render was mid-animation: draw again next frame
 
     def _build(self):
         """Rich renderable for the msg via the renderer registry."""
@@ -98,13 +99,14 @@ class MessageRow:
 
     def render(self, width: int) -> list[str]:
         # Cache once per width; simple caching is the proven design for all row types.
-        if self._cached_width == width and self._cached_lines is not None:
+        if self._cached_width == width and self._cached_lines is not None and not self._live:
             return self._cached_lines
         result = self._msg.get("result")
         if self._msg["type"] == "tool_call" and isinstance(result, dict) and result.get("type") == "image":
             lines = self._render_image_result(width)
         else:
             lines = _render_to_lines(self._build(), width)
+            self._live = self._msg.get("type") == "tool_call" and animating(self._msg)
         self._cached_width = width
         self._cached_lines = lines
         return lines
@@ -172,7 +174,7 @@ class StreamingRow:
         return self._stable_lines + _render_to_lines(render_md(text[boundary:], dim=dim), width)
 
     def render(self, width: int) -> list[str]:
-        if self._cached_width == width and self._cached_lines is not None:
+        if self._cached_width == width and self._cached_lines is not None and not self._live:
             return self._cached_lines
         text = self._content[:self._shown]
         if not text:
