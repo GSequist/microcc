@@ -1,4 +1,7 @@
-"""Layout engine: grow/shrink sizing with bounds; concrete VStack."""
+"""Layout engine: containers give each child a rect on the screen grid and the child paints itself there.
+
+A component draws with draw(grid, rect) when it has one; otherwise its render(width) lines are blitted into the rect
+(the line bridge, like drawLines for laid-out text). measure(width) is its natural height."""
 
 import os
 import sys
@@ -116,13 +119,37 @@ def allocate_stack_sizes(entries: list[Entry], intrinsic_sizes: list[int],
     return sizes
 
 
+def measure(component, width: int) -> int:
+    """Natural height of component at width."""
+    m = getattr(component, "measure", None)
+    if m is not None:
+        try:
+            return m(width)
+        except Exception:
+            _log_render_error(component)
+            return 0
+    return len(_safe_render(component, width))
+
+
+def draw_child(component, grid, rect, lines: list[str] | None = None) -> None:
+    """Paint component into rect: its own draw(grid, rect), else its lines (pass lines already rendered at rect width)."""
+    try:
+        draw = getattr(component, "draw", None)
+        if draw is not None:
+            draw(grid, rect)
+        else:
+            grid.blit(rect, (lines if lines is not None else component.render(rect[2]))[:max(0, rect[3])])
+    except Exception:
+        _log_render_error(component)
+
+
 class VStack:
-    """Concrete vertical stack; satisfies Component protocol for nesting."""
+    """Vertical stack: children sized by grow/shrink (flexbox, one axis), each painted into its own rect."""
 
     def __init__(self, gap: int = 0):
         self.gap = gap
         self.entries: list[Entry] = []
-        # Set by render(); used by find_offset and find_component_at.
+        # Set by draw()/render(); rows relative to the stack's top, used by find_offset and find_component_at.
         self.last_sizes: list[int] = []
         self.last_offsets: list[int] = []
 
@@ -131,45 +158,45 @@ class VStack:
         self.entries.append(Entry(component, basis, grow, shrink, min_size, max_size))
 
     def render(self, width: int) -> list[str]:
-        rendered = [_safe_render(e.component, width) for e in self.entries]
-        intrinsic = [len(lines) for lines in rendered]
-        sizes = allocate_stack_sizes(self.entries, intrinsic, available_size=None, gap=self.gap)
-        # No grow/shrink without available_size; the root uses render_in().
-        self.last_sizes = sizes
-        return self._compose(rendered, sizes)
+        """Natural-height lines (a stack inside a scroll view): every child at its own height, stacked."""
+        out: list[str] = []
+        self.last_offsets, self.last_sizes = [], []
+        for i, e in enumerate(self.entries):
+            lines = _safe_render(e.component, width)
+            size = clamp_size(len(lines) if e.basis == "auto" else e.basis, e)
+            self.last_offsets.append(len(out))
+            self.last_sizes.append(size)
+            out.extend((lines + [""] * size)[:size])
+            if self.gap and i < len(self.entries) - 1:
+                out.extend([""] * self.gap)
+        return out
+
+    def measure(self, width: int) -> int:
+        return len(self.render(width))
+
+    def draw(self, grid, rect) -> None:
+        """Size children into rect's height, then paint each into its slice."""
+        x, y, w, h = rect
+        lines_of, natural = [], []
+        for e in self.entries:  # line children render once: the same lines size them and get painted
+            c = e.component
+            ls = None if hasattr(c, "draw") else _safe_render(c, w)
+            lines_of.append(ls)
+            natural.append(len(ls) if ls is not None else measure(c, w))
+        sizes = allocate_stack_sizes(self.entries, natural, available_size=h, gap=self.gap)
+        self.last_sizes, self.last_offsets = sizes, []
+        at = 0
+        for e, size, ls in zip(self.entries, sizes, lines_of):
+            self.last_offsets.append(at)
+            if size > 0:
+                draw_child(e.component, grid, (x, y + at, w, min(size, max(0, h - at))), ls)
+            at += size + self.gap
 
     def render_in(self, width: int, height: int) -> list[str]:
-        """Root-level render with real height; grow/shrink kick in."""
-        rendered = [_safe_render(e.component, width) for e in self.entries]
-        intrinsic = [len(lines) for lines in rendered]
-        sizes = allocate_stack_sizes(self.entries, intrinsic, available_size=height, gap=self.gap)
-        self.last_sizes = sizes
-        return self._compose(rendered, sizes)
-
-    def _compose(self, rendered: list[list[str]], sizes: list[int]) -> list[str]:
-        out: list[str] = []
-        offsets: list[int] = []
-        for i, lines in enumerate(rendered):
-            h = sizes[i]
-            offsets.append(len(out))
-            component = self.entries[i].component
-            get_scrolled_lines = getattr(component, "get_scrolled_lines", None)
-            if get_scrolled_lines is not None:
-                # ScrollView chooses its own window, so skip plain truncation.
-                try:
-                    lines = get_scrolled_lines(lines, h)
-                except Exception:
-                    _log_render_error(component)
-                    lines = (lines + [""] * h)[:h]
-            elif len(lines) < h:
-                lines = lines + [""] * (h - len(lines))
-            else:
-                lines = lines[:h]
-            out.extend(lines)
-            if i < len(rendered) - 1 and self.gap:
-                out.extend([""] * self.gap)
-        self.last_offsets = offsets
-        return out
+        """The stack drawn into exactly width x height, as lines."""
+        grid = Grid(width, height)
+        self.draw(grid, (0, 0, width, height))
+        return grid.to_lines()
 
     def remove(self, component) -> None:
         """Drop the entry wrapping component; safe to call if not present."""
@@ -229,15 +256,12 @@ class HSplit:
 
     def __init__(self, left):
         self.left = left
-        self.pane = None           # callable(width, height) -> lines, or None when the pane closed itself
+        self.pane = None           # callable(width, height) -> lines or a Grid, or None when the pane closed itself
         self.pane_width = "40%"    # size: columns for "right", rows for "top"/"bottom"; int or "NN%"
         self.side = "right"        # "right" | "top" | "bottom"
         self.on_close = None       # called when pane returns None
-        self.rect = None           # (col, row, width, height) of the pane in the last frame; None = not shown
-        self._width = 0
-        self._pane_w = 0
+        self.rect = None           # (col, row, width, height) of the pane in the last frame, relative to the split
         self._left_top = 0         # rows above the conversation (top pane + divider)
-        self._left_lines: list[str] = []
 
     @staticmethod
     def _size(spec, total: int) -> int:
@@ -254,65 +278,61 @@ class HSplit:
         return rows if rows >= self.MIN_PANE_ROWS else 0
 
     def render(self, width: int) -> list[str]:
-        self._width, self._pane_w = width, self._pane_cols(width)
-        left_w = width - self._pane_w - 1 if self._pane_w else width
-        self._left_lines = _safe_render(self.left, left_w)
-        return self._left_lines
+        """The conversation's natural lines at the width it gets beside a right pane."""
+        cols = self._pane_cols(width)
+        return _safe_render(self.left, width - cols - 1 if cols else width)
 
-    def _scroll_left(self, height: int) -> list[str]:
-        scrolled = getattr(self.left, "get_scrolled_lines", None)
-        return scrolled(self._left_lines, height) if scrolled else (self._left_lines + [""] * height)[:height]
+    def measure(self, width: int) -> int:
+        return len(self.render(width))
 
     def _draw_pane(self, w: int, h: int):
-        """Pane lines padded to h, or None after closing a pane that returned None."""
+        """Pane lines or Grid, or None after closing a pane that returned None."""
         try:
-            lines = self.pane(w, h)
+            out = self.pane(w, h)
         except Exception:
             _log_render_error(self.pane)
-            lines = []
-        if lines is None:
+            out = []
+        if out is None:
             self.pane, self.rect = None, None
             if self.on_close:
                 self.on_close()
-            return None
-        return (list(lines) + [""] * h)[:h]
+        return out
 
-    def get_scrolled_lines(self, full_lines: list[str], height: int) -> list[str]:
-        self._left_top = 0
-        if self.pane is not None and self.side in ("top", "bottom"):
-            return self._vertical(height)
-        lines = self._scroll_left(height)
-        if not self._pane_w:
-            self.rect = None
-            return lines
-        right = self._draw_pane(self._pane_w, height)
-        if right is None:
-            return lines
-        col = self._width - self._pane_w
-        self.rect = (col, 0, self._pane_w, height)
-        grid = Grid(self._width, height)
-        grid.blit((0, 0, col - 1, height), lines)
-        bar = cells_.style(dim=True)
-        for y in range(height):
-            grid.put(col - 1, y, "│", bar)
-        grid.blit((col, 0, self._pane_w, height), right)
-        return grid.to_lines()
-
-    def _vertical(self, height: int) -> list[str]:
-        ph = self._pane_rows(height)
-        if not ph:
-            self.rect = None
-            return self._scroll_left(height)
-        left_h = height - ph - 1
-        pane = self._draw_pane(self._width, ph)
+    def draw(self, grid, rect) -> None:
+        """Split rect into conversation | divider | pane (or pane / rule / conversation) and paint each part."""
+        x, y, w, h = rect
+        self._left_top, dim = 0, cells_.style(dim=True)
+        vertical = self.pane is not None and self.side in ("top", "bottom")
+        ph = self._pane_rows(h) if vertical else 0
+        cols = self._pane_cols(w)
+        pane = self._draw_pane(w if ph else cols, ph or h) if (ph or cols) else None
         if pane is None:
-            return self._scroll_left(height)
-        rule = "\x1b[2m" + "─" * self._width + "\x1b[22m"
-        if self.side == "top":
-            self.rect, self._left_top = (0, 0, self._width, ph), ph + 1
-            return pane + [rule] + self._scroll_left(left_h)
-        self.rect = (0, left_h + 1, self._width, ph)
-        return self._scroll_left(left_h) + [rule] + pane
+            self.rect = None
+            draw_child(self.left, grid, rect)
+            return
+        if ph:
+            top = self.side == "top"
+            left_h = h - ph - 1
+            pane_y, rule_y, left_y = (y, y + ph, y + ph + 1) if top else (y + left_h + 1, y + left_h, y)
+            self.rect, self._left_top = (0, pane_y - y, w, ph), (ph + 1 if top else 0)
+            pane_rect, left_rect = (x, pane_y, w, ph), (x, left_y, w, left_h)
+            grid.put(x, rule_y, "─" * w, dim)
+        else:
+            col = w - cols
+            self.rect = (col, 0, cols, h)
+            pane_rect, left_rect = (x + col, y, cols, h), (x, y, col - 1, h)
+            for r in range(h):
+                grid.put(x + col - 1, y + r, "│", dim)
+        draw_child(self.left, grid, left_rect)
+        if isinstance(pane, Grid):
+            grid.paste(pane, pane_rect)  # a mod drew on cells: straight onto the screen grid
+        else:
+            grid.blit(pane_rect, list(pane))
+
+    def render_in(self, width: int, height: int) -> list[str]:
+        grid = Grid(width, height)
+        self.draw(grid, (0, 0, width, height))
+        return grid.to_lines()
 
     def find_offset(self, component) -> int | None:
         if component is self.left:

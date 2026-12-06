@@ -148,6 +148,8 @@ def parse(line: str) -> tuple[list[str], list[int], int | None]:
                 sid = _intern((fg, bg, attrs, link))
             elif seq == CURSOR_MARKER:
                 caret = len(chars)
+            elif seq.startswith("\x1b]133;"):
+                pass  # shell-integration prompt marks: no place on a cell
             elif seq[1:2] in ("_", "]", "P"):
                 raw += seq  # kitty image, OSC: kept verbatim, written where its cell is
             continue  # other CSI (cursor moves, erase) has no place in a cell

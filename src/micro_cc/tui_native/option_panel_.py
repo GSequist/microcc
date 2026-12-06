@@ -235,8 +235,22 @@ class OptionPanel:
         pass
 
     def render(self, width: int) -> list[str]:
+        g = self._grid(width)
+        return g.to_lines() if g else []
+
+    def measure(self, width: int) -> int:
+        g = self._grid(width)
+        return g.height if g else 0
+
+    def draw(self, grid, rect) -> None:
+        g = self._grid(rect[2])
+        if g:
+            grid.paste(g, rect)
+
+    def _grid(self, width: int) -> Grid | None:
+        """The panel drawn at width on its own grid (it grows a row per line); None while closed."""
         if not self.is_open:
-            return []
+            return None
         from micro_cc.utils import theme_store_
         accent = cells_.style(fg=theme_store_.get("accent"), bold=True)  # cursor row
         dim, ok = cells_.style(dim=True), cells_.style(fg=theme_store_.get("ok"))
@@ -254,7 +268,7 @@ class OptionPanel:
             y += 1
         if not self.items:
             g.put(2, y, "No matches", cells_.style(dim=True, italic=True))
-            return g.to_lines()
+            return g
 
         self._hit_rows = []
         primary = self._primary_column_width()
@@ -303,7 +317,7 @@ class OptionPanel:
         if start > 0 or end < len(self.items):
             hints.append(f"{self.selected_index + 1}/{len(self.items)}")
         g.put(0, y, _truncate("  " + " · ".join(hints), width), dim)
-        return g.to_lines()
+        return g
 
     def _primary_column_width(self) -> int:
         widest = max((visible_width(it.label) + PRIMARY_COLUMN_GAP for it in self.items), default=0)

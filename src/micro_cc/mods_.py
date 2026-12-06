@@ -396,7 +396,7 @@ def render_pane(name: str, width: int, height: int, focused: bool) -> list[str] 
     if not has("pane", name=name):
         return None  # its mod failed during this very call
     if isinstance(lines, Grid):
-        return lines.to_lines()[:height]  # drawn on cells (api.grid): no markup step
+        return lines  # drawn on cells (api.grid): pasted onto the screen grid as is
     lines = lines[:height]
     if not lines:
         return []

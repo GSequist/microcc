@@ -56,6 +56,13 @@ class ScrollView:
     def invalidate(self) -> None:
         self.child.invalidate()
 
+    def measure(self, width: int) -> int:
+        return len(self.render(width))
+
+    def draw(self, grid, rect) -> None:
+        """Paint the visible window of the content into rect."""
+        grid.blit(rect, self.get_scrolled_lines(self.render(rect[2]), rect[3]))
+
     # --- the windowing hook VStack looks for -----------------------------
     def get_scrolled_lines(self, full_lines: list[str], viewport_height: int) -> list[str]:
         """Update scroll state and return viewport_height lines starting at scroll_top."""

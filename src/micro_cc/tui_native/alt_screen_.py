@@ -6,6 +6,7 @@ from typing import Protocol
 
 from micro_cc.tui_native import cells_
 from micro_cc.tui_native.cells_ import Grid
+from micro_cc.tui_native.stack_ import draw_child
 from micro_cc.tui_native.text_utils_ import (
     slice_by_column,
     strip_terminal_sequences,
@@ -51,19 +52,6 @@ EXIT_ALT_SCREEN = _exit()
 
 # OSC 133 shell-integration markers some shells prepend to prompt lines.
 _OSC133_ZONE_PREFIX = re.compile(r"^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+")
-
-def render_layout_frame(root: Component, width: int, height: int) -> list[str]:
-    """Render root at exactly height rows, using render_in() if available."""
-    render_in = getattr(root, "render_in", None)
-    if render_in is not None:
-        return render_in(width, height)
-    lines = root.render(width)
-    if len(lines) < height:
-        lines = lines + [""] * (height - len(lines))
-    else:
-        lines = lines[:height]
-    return lines
-
 
 def strip_osc133_zone(line: str) -> str:
     return _OSC133_ZONE_PREFIX.sub("", line)
@@ -650,9 +638,8 @@ class TuiAltScreen:
         if cells_.reset_styles_if_full():
             self.previous_screen = None  # its style ids are stale: repaint everything
 
-        lines = [strip_osc133_zone(line) for line in render_layout_frame(self.root, width, height)]
         grid = Grid(width, height)
-        grid.blit((0, 0, width, height), lines[-height:])
+        draw_child(self.root, grid, (0, 0, width, height))  # every container paints its children into their rects
         if self.search_query:
             self._refresh_search_matches(width)
             self.paint_search_hits(grid)
