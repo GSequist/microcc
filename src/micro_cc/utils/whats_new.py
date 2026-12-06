@@ -6,6 +6,13 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.148": [
+        "Ask for a live animation or a small game: scenes are programs drawn in braille, dither or ascii every frame, in any terminal; interactive ones play when you click them",
+        "Pictures in the terminal: ask for a drawing (SVG, can animate) or show an image or gif, all drawn in the terminal's own characters",
+        "Charts animate in, and there's a rotating 3D surface chart",
+        "Smoother screen: the TUI now draws on a cell grid and only rewrites what changed",
+        "Fixed: thinking could vanish mid-turn while a tool waited for approval, and memory review had stopped running",
+    ],
     "0.2.145": [
         "Your own tools: drop a Python file in ~/.micro-cc/tools/ and each function in it becomes a tool the model can add and call, edits apply live",
     ],

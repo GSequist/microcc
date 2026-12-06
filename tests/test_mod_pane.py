@@ -211,7 +211,7 @@ class TestVertical(PaneCase):
         self.assertIs(self.app.root.find_component_at(left_h + 2), split)  # pane rows never hit a message
         self.assertIs(self.app.root.find_component_at(left_h), split)      # nor the divider
 
-    def test_top_shifts_conversation_search_and_selection(self):
+    def test_top_shifts_conversation_and_selection(self):
         self.assertTrue(pane_.open_pane(self.app, "p", 5, side="top"))
         screen = frame(self.app)
         self.assertEqual(self.app.main_split.rect, (0, 0, W, 5))
@@ -219,15 +219,7 @@ class TestVertical(PaneCase):
         self.assertEqual(self.app.root.find_offset(self.sv), 6)
         self.assertTrue(strip_terminal_sequences(screen[6]).startswith("row0"))
         self.assertIsInstance(self.app.root.find_component_at(6), Width)
-        tui = self.app.tui
-        tui.set_search_query("row1 ")
-        tui._refresh_search_matches(W)
-        grid = Grid(W, H)
-        grid.blit((0, 0, W, H), screen)
-        before = [list(r) for r in grid.st]
-        tui.paint_search_hits(grid)
-        self.assertEqual([i for i, r in enumerate(grid.st) if r != before[i]], [7])
-        self.assertEqual(tui._scroll_region()[1], 6)
+        self.assertEqual(self.app.tui._scroll_region()[1], 6)
 
     def test_too_short_collapses_and_reopens(self):
         pane_.open_pane(self.app, "p", "50%", side="bottom")
@@ -378,14 +370,11 @@ class TestRouting(PaneCase):
         self.assertEqual(other.last_width, W - W * 40 // 100 - 1)
 
 
-class TestSearchSelection(PaneCase):
-    def test_search_and_selection_use_left_width(self):
+class TestSelection(PaneCase):
+    def test_selection_uses_left_width(self):
         pane_.open_pane(self.app, "p")
         screen = frame(self.app)
         lw = self.sv.last_width
-        self.app.tui.set_search_query(f"w{lw}")
-        self.app.tui._refresh_search_matches(W)
-        self.assertEqual(len(self.app.tui.search_matches), 5)
         tui = self.app.tui
         tui.selection_in_content = True
         tui.selection_anchor, tui.selection_focus = SelectionPoint(0, 0), SelectionPoint(3, 4)

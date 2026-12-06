@@ -111,7 +111,17 @@ async def review_memory(new_summary: str, model: str, project_dir: str) -> None:
 
         if change_log:
             store_memory_review_recap(project_dir, "; ".join(change_log))
-    except Exception:
+    except Exception:  # a review never breaks the session, but it must never fail silently again
+        import datetime
+        import os
+        import traceback
+        log = os.path.expanduser("~/.micro-cc/memory_review_errors.log")
+        try:
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "a") as f:
+                f.write(f"--- {datetime.datetime.now().isoformat(timespec='seconds')} {project_dir}\n{traceback.format_exc()}\n")
+        except OSError:
+            pass
         return
     finally:
         _reviewing.discard(project_dir)

@@ -57,14 +57,6 @@ def strip_osc133_zone(line: str) -> str:
     return _OSC133_ZONE_PREFIX.sub("", line)
 
 
-@dataclass
-class SearchMatch:
-    """One search query occurrence in content coordinates, not screen coordinates."""
-    row: int
-    start_col: int
-    end_col: int
-
-
 # --- Flashes -----------------------------------------------------------
 # Transient inverse-video banners; expire() removes anything past wall-clock expiry.
 import time as _time
@@ -281,11 +273,8 @@ class TuiAltScreen:
         self._last_autoscroll = 0.0
         self._content_cache: list[str] | None = None
 
-        # Scroll view that search operates on, handed in via set_primary_scroll_view.
+        # The conversation's scroll view, handed in via set_primary_scroll_view: mouse selection follows it.
         self.primary_scroll_view = None
-        self.search_query: str = ""
-        self.search_matches: list[SearchMatch] = []
-        self.search_selected: int = -1
 
     def _terminal_size(self) -> tuple[int, int]:
         size = shutil.get_terminal_size(fallback=(80, 24))
@@ -319,72 +308,10 @@ class TuiAltScreen:
     def flash(self, message: str, duration_ms: float = 1000) -> None:
         self.flashes.flash(message, duration_ms)
 
-    # --- search ---------------------------------------------------------
+    # --- the conversation's scroll view ----------------------------------
     def set_primary_scroll_view(self, scroll_view) -> None:
-        """Register ScrollView for search; must be same instance in root VStack."""
+        """Register the conversation's ScrollView for selection; must be the same instance as in the root VStack."""
         self.primary_scroll_view = scroll_view
-
-    def set_search_query(self, query: str) -> None:
-        if query == self.search_query:
-            return
-        self.search_query = query
-        self.search_matches = []
-        self.search_selected = -1
-
-    def search_next(self) -> None:
-        if self.search_matches:
-            self.search_selected = (self.search_selected + 1) % len(self.search_matches)
-
-    def search_previous(self) -> None:
-        if self.search_matches:
-            self.search_selected = (self.search_selected - 1) % len(self.search_matches)
-
-    def _refresh_search_matches(self, width: int) -> None:
-        """Rescan content each frame for current query; runs while query is set."""
-        sv = self.primary_scroll_view
-        query = self.search_query.strip()
-        previous_selected = (
-            self.search_matches[self.search_selected]
-            if 0 <= self.search_selected < len(self.search_matches) else None
-        )
-        if not sv or not query:
-            self.search_matches = []
-            self.search_selected = -1
-            return
-        content_lines = sv.child.render(sv.last_width or width)
-        needle = query.lower()
-        matches: list[SearchMatch] = []
-        for row, line in enumerate(content_lines):
-            plain = strip_terminal_sequences(line).lower()
-            start = 0
-            while True:
-                idx = plain.find(needle, start)
-                if idx == -1:
-                    break
-                matches.append(SearchMatch(row, idx, idx + len(needle)))
-                start = idx + max(1, len(needle))
-        self.search_matches = matches
-        if previous_selected is not None:
-            try:
-                self.search_selected = matches.index(previous_selected)
-                return
-            except ValueError:
-                pass
-        self.search_selected = 0 if matches else -1
-
-    def paint_search_hits(self, grid: Grid) -> None:
-        """Underline every visible hit; the selected one inverse."""
-        sv = self.primary_scroll_view
-        if not sv or not self.search_matches:
-            return
-        offset = self.root.find_offset(sv) if hasattr(self.root, "find_offset") else None
-        if offset is None:
-            return
-        top, viewport_height = sv.scroll_top, sv.viewport_height
-        for i, m in enumerate(self.search_matches):
-            if top <= m.row < top + viewport_height:
-                attr = cells_.INVERSE if i == self.search_selected else cells_.UNDERLINE
-                grid.paint(m.start_col, offset + m.row - top, m.end_col - m.start_col, add=attr)
 
     # --- selection: text lookups over the last composited screen ------
     def _scroll_region(self):
@@ -629,7 +556,7 @@ class TuiAltScreen:
         self.selection_focus = rng[1] if rng else point
 
     def do_render(self) -> None:
-        """Compose the frame on a cell grid (layout, overlays, search, selection, flashes) and write only what changed."""
+        """Compose the frame on a cell grid (layout, overlays, selection, flashes) and write only what changed."""
         width, height = self._terminal_size()
         width, height = max(1, width), max(1, height)
         self._content_cache = None

@@ -47,5 +47,19 @@ class MemoryReviewTests(unittest.TestCase):
         self.assertIn("+ prefers_short_docstrings", load_memory_review_recap(project)["recap"])
 
 
+    def test_a_failing_review_is_logged_not_swallowed(self):
+        async def broken(msgs, model, **kw):
+            raise RuntimeError("model down")
+
+        real = memory_review_.model_call
+        memory_review_.model_call = broken
+        try:
+            asyncio.run(memory_review_.review_memory("x", "fake", tempfile.mkdtemp()))  # must not raise
+        finally:
+            memory_review_.model_call = real
+        log = Path(os.environ["HOME"]) / ".micro-cc" / "memory_review_errors.log"
+        self.assertIn("RuntimeError: model down", log.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
