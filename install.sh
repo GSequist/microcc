@@ -25,5 +25,8 @@ if [ -n "$PREV" ] && [ "$PREV" != "$NEW" ]; then
     echo "  pip uninstall micro-cc    (or: pipx uninstall micro-cc)"
 fi
 
-echo ""
-echo "micro-cc installed. Open a new terminal, then run: microcc /path/to/project"
+# install.ps1 prints its own Windows-side instructions
+if [ -z "${MICROCC_FROM_WINDOWS:-}" ]; then
+    echo ""
+    echo "micro-cc installed. Open a new terminal, then run: microcc /path/to/project"
+fi

@@ -182,8 +182,9 @@ jobs:
           wsl -d Ubuntu -e sh -c 'export PATH=$HOME/.local/bin:$PATH; uv tool install --python 3.12 --force --reinstall .'
           if ($LASTEXITCODE -ne 0) { throw "overlay install failed in WSL" }
           $py = (wsl -d Ubuntu -e sh -c 'export PATH=$HOME/.local/bin:$PATH; echo "$(uv tool dir)/micro-cc/bin/python"').Trim()
-          # runneradmin has no passwordless sudo; apt libs go in as root
-          wsl -d Ubuntu -u root -e $py -m playwright install-deps chromium
+          # runneradmin has no passwordless sudo; apt libs go in as root, with -B as the browser tool's hint says
+          # (no root-owned .pyc in the venv: the later install.ps1 step reinstalls over it as the user)
+          wsl -d Ubuntu -u root -e $py -B -m playwright install-deps chromium
           if ($LASTEXITCODE -ne 0) { throw "playwright install-deps failed in WSL" }
           # Windows Chrome over CDP if reachable, else Linux Chromium
           wsl -d Ubuntu -e $py tests/smoke_browser.py
@@ -243,15 +244,14 @@ jobs:
           wsl -d Ubuntu -e sh -c 'rm -f $HOME/.micro-cc/windows_launcher.json'
           $p = ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -and $_ -ne $dir }) -join ';'
           [Environment]::SetEnvironmentVariable('Path', $p, 'User')
-          # the browser step ran the tool's python as root (playwright install-deps): root-owned files block uv's reinstall
-          wsl -d Ubuntu -u root -e sh -c 'chown -R runneradmin: /home/runneradmin/.local/share/uv'
           $env:MICROCC_INSTALL_SPEC = (Get-Location).Path
           foreach ($run in 1, 2) {
             $out = (powershell -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 2>&1 | Out-String); $code = $LASTEXITCODE
             Write-Host "run ${run}:`n$out"
             if ($code -ne 0) { throw "install.ps1 run $run exited $code" }
-            $want = if ($run -eq 1) { 'Windows launcher: installed' } else { 'Windows launcher: up to date' }
+            $want = if ($run -eq 1) { 'Windows launcher: installed C:\' } else { 'Windows launcher: up to date: C:\' }
             if ($out -notmatch [regex]::Escape($want)) { throw "run ${run}: expected '$want'" }
+            if ($out -match 'microcc /path/to/project') { throw "run ${run}: install.sh's Linux hint leaked into the Windows install" }
           }
           if (-not (Test-Path "$dir\microcc.cmd")) { throw "microcc.cmd missing after install.ps1" }
           $user = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'

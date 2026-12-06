@@ -77,7 +77,7 @@ def install_windows_launcher() -> str:
     except (OSError, ValueError):
         state = {}
     if state.get("body") == body and os.path.exists(state.get("cmd", "")):
-        return f"up to date: {state['cmd']}"
+        return f"up to date: {state.get('win', state['cmd'])}"
     try:  # cwd on a Windows drive: cmd.exe refuses UNC (\\wsl$) working dirs
         win_home = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], cwd="/mnt/c", capture_output=True,
                                   text=True, timeout=30).stdout.strip()
@@ -101,7 +101,7 @@ def install_windows_launcher() -> str:
         return f"failed: user PATH not updated ({(r.stderr or r.stdout).strip()[:300]})"
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
     with open(state_path, "w") as f:
-        json.dump({"body": body, "cmd": cmd}, f)
+        json.dump({"body": body, "cmd": cmd, "win": win_bin + "\\microcc.cmd"}, f)
     tail = "added to your PATH: open a new terminal, then run microcc" if r.stdout.strip() == "added" else "already on PATH"
     return f"installed {win_bin}\\microcc.cmd ({tail})"
 
