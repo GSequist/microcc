@@ -1,6 +1,7 @@
 """Builtin message renderers; mods wrap them via render(component="message")."""
 
 import copy
+import re
 import time
 from types import SimpleNamespace
 
@@ -186,26 +187,38 @@ _RASTERS: dict = {}  # (canvas key, width) -> svg_.render result; animation fram
 
 
 class _Canvas:
-    """A canvas_ SVG on the cell grid at the row's width; sweeps in like a chart."""
+    """A canvas_ SVG or picture on the cell grid at the row's width; sweeps in like a chart, a gif plays its loops."""
 
-    def __init__(self, inp: dict, key):
-        self.inp, self.key = inp, key
+    def __init__(self, inp: dict, result: str, key):
+        self.inp, self.result, self.key = inp, result, key
 
     def __rich_console__(self, console, options):
         from micro_cc.utils import svg_
-        width = max(16, options.max_width - 2)
+        width, rows = max(16, options.max_width - 2), int(self.inp.get("rows") or 0)
         raster = _RASTERS.get((self.key, width))
         if raster is None:
             if len(_RASTERS) > 32:
                 _RASTERS.clear()
-            raster = _RASTERS[(self.key, width)] = svg_.render(
-                self.inp["svg"], width, int(self.inp.get("rows") or 0), theme_store_.get("bg"), theme_store_.get("fg"))
-        born, _ = _SHOWN.setdefault(self.key, (time.monotonic(), DRAW_IN_S))
-        t = 1 - (1 - min(1.0, (time.monotonic() - born) / DRAW_IN_S)) ** 3
+            shown = re.match(r"Showing (.+) to the user:", self.result)
+            raster = _RASTERS[(self.key, width)] = (
+                svg_.image(shown.group(1), width, rows) if shown
+                else svg_.render(self.inp["svg"], width, rows, theme_store_.get("bg"), theme_store_.get("fg")))
+        loop = sum(raster.get("durations", [])) or 0.0
+        plays = loop * max(1, int(self.inp.get("loops") or 3)) if len(raster.get("frames", [])) > 1 else 0.0
+        born, _ = _SHOWN.setdefault(self.key, (time.monotonic(), plays or DRAW_IN_S))  # a gif plays, a drawing sweeps in
+        age = time.monotonic() - born
+        frame = 0
+        if plays and age < plays:  # which frame is up: walk the gif's own frame timings
+            at = age % loop
+            for frame, d in enumerate(raster["durations"]):
+                at -= d
+                if at < 0:
+                    break
+        t = 1.0 if plays else 1 - (1 - min(1.0, age / DRAW_IN_S)) ** 3
         g = Grid(width)
         if self.inp.get("title"):
             g.put(0, 0, self.inp["title"], cells_.style(bold=True))
-        svg_.paint(raster, g, 0, 1 if self.inp.get("title") else 0, t=t)
+        svg_.paint(raster, g, 0, 1 if self.inp.get("title") else 0, t=t, frame=frame)
         for line in g.to_lines():
             yield Text.from_ansi(line, no_wrap=True)
 
@@ -214,7 +227,7 @@ def _tool_call_canvas(msg, r):
     result = msg.get("result")
     if result is None or str(result).startswith("Error"):
         return _tool_call(msg, r)
-    return Group(Text(""), _Canvas(msg["input"], msg.get("id") or id(msg)), Text(""))
+    return Group(Text(""), _Canvas(msg["input"], str(result), msg.get("id") or id(msg)), Text(""))
 
 
 def _tool_call_bash(msg, r):

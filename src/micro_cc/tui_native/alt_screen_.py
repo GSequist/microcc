@@ -647,6 +647,8 @@ class TuiAltScreen:
         width, height = self._terminal_size()
         width, height = max(1, width), max(1, height)
         self._content_cache = None
+        if cells_.reset_styles_if_full():
+            self.previous_screen = None  # its style ids are stale: repaint everything
 
         lines = [strip_osc133_zone(line) for line in render_layout_frame(self.root, width, height)]
         grid = Grid(width, height)

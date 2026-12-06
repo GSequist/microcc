@@ -371,10 +371,45 @@ def render(svg: str, cols: int, rows: int = 0, bg: str = "#000000", fg: str = "#
     return {"px": px, "texts": texts, "rows": rows, "warnings": sorted(warnings)}
 
 
-def paint(result: dict, g, x: int, y: int, t: float = 1.0) -> int:
-    """Put a render() result on Grid g at (x, y); t 0..1 sweeps it in left to right. Returns rows used."""
+MAX_FRAMES = 400
+
+
+def image(path: str, cols: int, rows: int = 0) -> dict:
+    """A picture file (png, jpg, webp, gif...) scaled onto half-block pixels; a gif keeps every frame.
+    {frames: [uint8 RGBA arrays PH x PW], durations: [s], rows, texts: []}."""
+    from PIL import ImageSequence
+    with Image.open(path) as im:
+        w, h = im.size
+        PW = max(8, cols)
+        rows = max(2, min(MAX_ROWS, rows or math.ceil(PW * h / w / 2)))
+        PH = 2 * rows
+        fit = min(PW / w, PH / h)  # keep the aspect: letterbox inside PW x PH
+        size = (max(1, round(w * fit)), max(1, round(h * fit)))
+        n = getattr(im, "n_frames", 1)
+        keep = set(range(0, n, max(1, math.ceil(n / MAX_FRAMES))))
+        frames, durations = [], []
+        for i, fr in enumerate(ImageSequence.Iterator(im)):
+            if i not in keep:
+                continue
+            canvas = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
+            canvas.paste(fr.convert("RGBA").resize(size, Image.BOX), ((PW - size[0]) // 2, 0))
+            frames.append(np.asarray(canvas, dtype=np.uint8))
+            durations.append(max(0.02, (fr.info.get("duration") or 100) / 1000) * (n / len(keep)))
+    return {"frames": frames, "durations": durations, "rows": rows, "texts": []}
+
+
+def frame_px(arr) -> list[list[str | None]]:
+    """One RGBA frame as px rows: 16 levels a channel (video adds colors fast), see-through below alpha 24."""
+    q = (arr[..., :3] // 16 * 16 + 8).astype(np.uint8)
+    show = arr[..., 3] > 24
+    h, w = show.shape
+    return [["#%02x%02x%02x" % tuple(q[y, x]) if show[y, x] else None for x in range(w)] for y in range(h)]
+
+
+def paint(result: dict, g, x: int, y: int, t: float = 1.0, frame: int = 0) -> int:
+    """Put a render() / image() result on Grid g at (x, y); t 0..1 sweeps it in, frame picks a gif frame. Rows used."""
     from micro_cc.tui_native import cells_
-    px = result["px"]
+    px = frame_px(result["frames"][frame % len(result["frames"])]) if "frames" in result else result["px"]
     shown = round(t * len(px[0])) if px else 0
     g.pixels(x, y, [row[:shown] for row in px])
     for col, row, body, color, bold in result["texts"]:

@@ -31,6 +31,21 @@ def _intern(key: tuple[str, str, int, str]) -> int:
     return sid
 
 
+STYLE_LIMIT = 60_000  # pictures and video add colors fast; past this the table is reset between frames
+
+
+def reset_styles_if_full() -> bool:
+    """Drop every interned style once the table is large; True if it did. Only safe between frames, and the
+    caller must repaint from scratch, since ids held by older grids now mean other styles."""
+    if len(_STYLES) < STYLE_LIMIT:
+        return False
+    del _STYLES[1:], _SGR[1:]
+    _IDS.clear()
+    _IDS[_STYLES[0]] = 0
+    _PARSED.clear()
+    return True
+
+
 def _color(value, base: int) -> str:
     """'#rrggbb' or 0-255 -> SGR params; base 38 = fg, 48 = bg."""
     if value is None or value == "":

@@ -45,13 +45,38 @@ class CanvasTests(unittest.TestCase):
         self.assertIn("hi", "".join(full.row_text(y) for y in range(full.height)))
 
     def test_bad_input_and_tool(self):
-        self.assertTrue(canvas_("<svg").startswith("Error"))
-        self.assertTrue(canvas_("<div/>").startswith("Error"))
-        out = canvas_(SVG, title="t")
+        self.assertTrue(canvas_("<svg", project_dir="/").startswith("Error"))
+        self.assertTrue(canvas_("<div/>", project_dir="/").startswith("Error"))
+        self.assertTrue(canvas_(project_dir="/").startswith("Error"))  # neither svg nor path
+        out = canvas_(SVG, title="t", project_dir="/")
         self.assertIn("25 rows", out)
         self.assertIn("filter", out)
         self.assertIn("canvas_", TOOL_CATALOG)
         svg_.render('<svg viewBox="0 0 10 10"><path d="M 1 1 L 5 z 3"/></svg>', 20)  # malformed path: no crash
+
+    def test_gif_plays_its_frames_then_rests(self):
+        import tempfile
+        import time
+        from PIL import Image
+        from micro_cc.tui_native import renderers_
+        d = tempfile.mkdtemp()
+        frames = [Image.new("RGB", (40, 20), c) for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
+        frames[0].save(f"{d}/a.gif", save_all=True, append_images=frames[1:], duration=100, loop=0)
+        out = canvas_(path="a.gif", loops=2, project_dir=d)
+        self.assertIn("3 frames", out)
+        self.assertTrue(canvas_(path="nope.gif", project_dir=d).startswith("Error"))
+        msg = {"type": "tool_call", "name": "canvas_", "id": "gif1", "input": {"path": "a.gif", "loops": 2},
+               "result": out, "expanded": False}
+        row = MessageRow(msg)
+        first = row.render(60)
+        self.assertTrue(renderers_.animating(msg))
+        time.sleep(0.12)
+        self.assertNotEqual(row.render(60), first)  # next frame
+        born, length = renderers_._SHOWN["gif1"]
+        self.assertAlmostEqual(length, 0.6, places=2)  # 3 frames x 0.1 s x 2 loops
+        renderers_._SHOWN["gif1"] = (born - length - 1, length)
+        self.assertEqual(row.render(60), first)  # rests on the first frame
+        self.assertFalse(renderers_.animating(msg))
 
     def test_row_renders(self):
         msg = {"type": "tool_call", "name": "canvas_", "id": "cv1", "input": {"svg": SVG, "title": "pic"},

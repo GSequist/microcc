@@ -4,7 +4,7 @@
     python tests/manual/dummy_screen_.py
 
 Slash commands run for real (/model /login /theme /rewind /dangerous /subagents, ctrl+b for bgprocs).
-Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /turn /endpoint /ambient. Plain text gets a canned reply.
+Dummy-only: /ask /ask-multi /ask-free /approve /approve-long /chart /surface /canvas /gif /turn /endpoint /ambient. Plain text gets a canned reply.
 """
 
 import asyncio
@@ -173,6 +173,27 @@ def add_commands(app) -> None:
         await ev({"type": "final_text", "content": ""})
         await ev({"type": "done"})
 
+    async def gif(_a):
+        """canvas_ with a picture: $DUMMY_GIF, else a little generated animation."""
+        from micro_cc.tools.canvas_tool_ import canvas_
+        app.prompt.clear()
+        path = os.environ.get("DUMMY_GIF")
+        if not path:
+            from PIL import Image, ImageDraw
+            path = os.path.join(_HOME, "orbit.gif")
+            frames = []
+            for k in range(24):
+                im = Image.new("RGB", (160, 80), (16, 16, 32))
+                d = ImageDraw.Draw(im)
+                a = k / 24 * math.tau
+                d.ellipse((70, 30, 90, 50), fill=(255, 200, 80))
+                d.ellipse((76 + 50 * math.cos(a), 36 + 22 * math.sin(a), 84 + 50 * math.cos(a), 44 + 22 * math.sin(a)), fill=(110, 180, 255))
+                frames.append(im)
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=60, loop=0)
+        inp = {"path": path, "title": os.path.basename(path)}
+        await app._mount_row({"type": "tool_call", "name": "canvas_", "id": os.urandom(3).hex(), "input": inp,
+                              "result": canvas_(**inp, project_dir=_HOME)})
+
     async def endpoint(_app):
         names = list(ENDPOINTS)
         current = next((n for n in names if all(os.environ.get(k) for k in ENDPOINTS[n])), None)
@@ -199,6 +220,7 @@ def add_commands(app) -> None:
         "/chart": ("bar chart row, animates in", lambda a: chart(CHART)),
         "/surface": ("3D surface chart row, rises and spins", lambda a: chart(SURFACE)),
         "/canvas": ("canvas_ SVG drawing row, sweeps in", lambda a: canvas()),
+        "/gif": ("canvas_ playing a gif ($DUMMY_GIF or a generated one)", gif),
         "/turn": ("scripted turn: think, bash, think, bash, think, answer", turn),
         "/endpoint": ("cycle Anthropic / LiteLLM / Ollama", endpoint),
         "/ambient": ("toggle working / subagent / bgproc lines", ambient),
