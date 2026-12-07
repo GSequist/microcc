@@ -121,6 +121,20 @@ def test_recent_and_picker(base: str):
         got = _pick(f'"{target}"\ny\n', fresh)[0]
         _check((got, os.path.isdir(target)), (target, True), "pasted missing path, confirmed, is created")
 
+        # home folder: always offered, even with its own history (a fresh terminal lands there)
+        os.makedirs(home, exist_ok=True)
+        got, screen = _pick("\n", home)
+        _check(got, home, "home: Enter continues here")
+        if "home folder" not in screen or "start here" not in screen or "beta" not in screen:
+            _fail(f"fresh home: picker should say home/start and list projects:\n{screen}")
+        _make_project(home, home, now)
+        got, screen = _pick("1\n", home)
+        _check(got, b, "home with history: picker still shows, 1 = newest other project")
+        if "continue here" not in screen:
+            _fail(f"home with history should offer 'continue here':\n{screen}")
+        if f"   {home}\n" in screen:
+            _fail(f"home itself must not be a numbered choice:\n{screen}")
+
         # not a terminal (scripts, CI): never prompt
         _check(projects_.resolve_launch_dir(None) == os.getcwd(), True, "non-interactive keeps cwd")
     finally:

@@ -3,6 +3,7 @@
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -132,7 +133,7 @@ def ago(ts: float) -> str:
 
 
 def resolve_launch_dir(arg: str | None) -> str:
-    """The folder to open: the argument normalised, else cwd when it has history, else ask (Enter keeps cwd)."""
+    """The folder to open: the argument normalised; at home or in an unused folder, ask (Enter keeps cwd)."""
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
 
     def ask(q: str) -> str:
@@ -154,16 +155,20 @@ def resolve_launch_dir(arg: str | None) -> str:
         return confirm_create(normalize_path(arg))
     cwd = os.getcwd()
     recent = recent_projects()
-    if not interactive or not recent or any(r["path"] == cwd for r in recent):
+    used_here = any(r["path"] == cwd for r in recent)
+    # home (~, or C:\Users\<name> under WSL): where a fresh terminal lands, so always offer the picker there
+    at_home = cwd == os.path.expanduser("~") or bool(re.fullmatch(r"/mnt/[a-z]/Users/[^/]+", cwd))
+    if not interactive or not (at_home or (recent and not used_here)):
         return cwd
 
-    shown = recent[:9]
-    width = max(len(os.path.basename(r["path"])) for r in shown)
-    print(f"\nmicro-cc keeps one conversation per folder. You're in a folder it hasn't used yet:\n  {cwd}\n")
-    print("  Enter   start here")
+    shown = [r for r in recent if r["path"] != cwd][:9]
+    where = "your home folder" if at_home else "a folder micro-cc hasn't used yet"
+    print(f"\nmicro-cc keeps one conversation per folder. You're in {where}:\n  {cwd}\n")
+    print(f"  Enter   {'continue' if used_here else 'start'} here")
+    width = max((len(os.path.basename(r["path"])) for r in shown), default=0)
     for i, r in enumerate(shown, 1):
         print(f"  {i}       {os.path.basename(r['path']).ljust(width)}  {ago(r['used']):>9}   {r['path']}")
-    print("\n  …or type a name to make a new folder, or paste a folder path.\n")
+    print(f"\n  …or type a name to make a new project folder, or paste a folder path.\n")
     while True:
         choice = ask("> ")
         if not choice:
@@ -173,6 +178,7 @@ def resolve_launch_dir(arg: str | None) -> str:
         if any(c in choice for c in "/\\:~"):
             return confirm_create(normalize_path(choice))
         if choice.isdigit():
-            print(f"  pick 1–{len(shown)}, or press Enter")
+            print(f"  pick 1–{len(shown)}, or press Enter" if shown else "  type a name, or press Enter")
             continue
-        return confirm_create(os.path.join(os.path.dirname(shown[0]["path"]), choice))
+        base = os.path.dirname(shown[0]["path"]) if shown else cwd  # new projects sit next to the latest one
+        return confirm_create(os.path.join(base, choice))

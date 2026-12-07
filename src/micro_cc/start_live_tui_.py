@@ -1699,10 +1699,16 @@ __version__ = _pkg_version("micro-cc")
 
 def start_():
     """Entry point; runs until app._running is cleared (/exit, /quit) or Ctrl+C."""
-    if len(sys.argv) > 1:
-        project_dir = os.path.abspath(sys.argv[1])
-    else:
-        project_dir = os.getcwd()
+    # Picker / path normalisation also for direct launches (python -m micro_cc.start_live_tui_); under the
+    # supervisor argv[1] is already settled and this only re-normalises it. print is muted above: unmute for it.
+    _builtins.print = _real_print
+    try:
+        from micro_cc.utils.projects_ import resolve_launch_dir
+        project_dir = resolve_launch_dir(sys.argv[1] if len(sys.argv) > 1 else None)
+    except Exception:
+        project_dir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.getcwd()
+    finally:
+        _builtins.print = _bg_print
 
     # One writer per project: a second TUI (or a headless run here) would interleave appends into messages.jsonl.
     holder = claim_writer(project_dir)
