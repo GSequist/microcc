@@ -6,6 +6,11 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.151": [
+        "Typing microcc in your home folder now offers your recent projects; Enter still continues there",
+        "/projects switches folder, /new <name> makes a project folder, /open shows it in Finder or Explorer",
+        "Windows: run microcc straight from PowerShell (open a new window once), and paste C:\\ paths as they are",
+    ],
     "0.2.150": [
         "The banner now plays the logo hop over the season by default; /customize or ask to change it (banner_season)",
     ],
