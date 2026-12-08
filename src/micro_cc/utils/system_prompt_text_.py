@@ -8,6 +8,7 @@ from pathlib import Path
 from micro_cc.skills.skill_loader import get_skill_summary
 from micro_cc.utils import memory_store_
 from micro_cc.utils.claude_md_loader import load_claude_md_file
+from micro_cc.models.client import CACHE_CONTROL
 
 PACKAGE_DIR = str(Path(__file__).resolve().parents[1])  # micro_cc/: the harness's own source
 
@@ -104,13 +105,13 @@ whole conversation history, including compacted turns.
 - Use absolute paths when working outside project_dir
 - When writing to user, remove all mannered prose
 """,
-        "cache_control": {"type": "ephemeral"},
+        "cache_control": CACHE_CONTROL,
     }
     if not s.get("memory"):
         return [system_prompt_msg]
     memory_manifest_msg = {
         "role": "system",
         "content": f"## Long-term Memory\nKey+description index for both scopes — call memory_(action=\"get\", key=..., scope=...) to expand an entry.\n\n{s['memory']}",
-        "cache_control": {"type": "ephemeral"},
+        "cache_control": CACHE_CONTROL,
     }
     return [system_prompt_msg, memory_manifest_msg]

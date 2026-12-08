@@ -257,7 +257,8 @@ class ChatServer(Server):
             if m["role"] == "assistant":
                 break
             if m["role"] == "tool":
-                results.append(m["content"])
+                c = m["content"]  # the last tool message carries the cache breakpoint as a text-part list
+                results.append(c if isinstance(c, str) else "".join(p.get("text", "") for p in c))
         out = self.script(_next_step(results[::-1]), "use_tool_")
         return self._chunks(out, prefix, prev, signed)
 
@@ -453,7 +454,8 @@ class SwitchMatrixTests(ReplayCase):
         await self.turn("foundry", self.reload())
         self.assertEqual(server.rejected, 0)
         self.assertEqual(server.accepted_per_call[3], before_image)
-        self.assertTrue(any("image omitted" in json.dumps(m.get("content")) for m in self.reload()))
+        from micro_cc.utils.msg_normalize_ import IMAGE_NOTE
+        self.assertTrue(any(IMAGE_NOTE in json.dumps(m.get("content")) for m in self.reload()))
 
 
 class RejectionTests(ReplayCase):

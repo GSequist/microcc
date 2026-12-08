@@ -19,7 +19,7 @@ from micro_cc.models.catalog import (
     PROVIDERS, anthropic_beta_headers, compat, max_output_for, resolve_effort, supports_thinking,
     wants_summarized_display,
 )
-from micro_cc.models.client import cached_client
+from micro_cc.models.client import CACHE_CONTROL, cached_client
 from micro_cc.models.providers import credentials
 from micro_cc.models.retry import first_event_timeout, retry_call
 from micro_cc.models.schema import tools_to_chat
@@ -113,28 +113,24 @@ def to_chat(anthropic_msgs: list, dialect=None, cache_control=False) -> list:
         elif role == "user" and isinstance(content, list):
             out += _user(content)
         else:
-            m = {"role": role, "content": content}
-            if msg.get("_ephemeral"):
-                m["_ephemeral"] = True  # read by _tag_cache_breakpoint, stripped before sending
-            out.append(m)
+            out.append({"role": role, "content": content})
     return out
 
 
 def _tag_cache_breakpoint(messages: list) -> None:
-    """Rolling breakpoint on the last stable user/assistant message; `tool` messages need string
-    content, so the walk-back skips them along with ephemeral tails. Replaces, never mutates, dicts."""
-    bp = len(messages) - 1
-    while bp > 0 and (messages[bp].get("_ephemeral") or messages[bp].get("role") == "tool"):
-        bp -= 1
-    if messages and not messages[bp].get("_ephemeral") and messages[bp].get("role") != "tool":
-        last = dict(messages[bp])
-        lc = last.get("content")
-        if isinstance(lc, str) and lc:
-            last["content"] = [{"type": "text", "text": lc, "cache_control": {"type": "ephemeral"}}]
-            messages[bp] = last
-        elif isinstance(lc, list) and lc and isinstance(lc[-1], dict):
-            last["content"] = [*lc[:-1], {**lc[-1], "cache_control": {"type": "ephemeral"}}]
-            messages[bp] = last
+    """Rolling breakpoint on the last message that has content: in a tool loop that is a `tool` message, whose
+    text-part list LiteLLM turns into an Anthropic/Bedrock cache point. Replaces, never mutates, dicts."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = dict(messages[i])
+        content = m.get("content")
+        if isinstance(content, str) and content:
+            m["content"] = [{"type": "text", "text": content, "cache_control": CACHE_CONTROL}]
+        elif isinstance(content, list) and content and isinstance(content[-1], dict):
+            m["content"] = [*content[:-1], {**content[-1], "cache_control": CACHE_CONTROL}]
+        else:
+            continue  # an assistant turn that is only tool_calls has no content to mark
+        messages[i] = m
+        return
 
 
 def _build_messages(input, encoded_image, pdf, dialect, cache_control) -> list:
@@ -149,8 +145,6 @@ def _build_messages(input, encoded_image, pdf, dialect, cache_control) -> list:
     messages = to_chat(input, dialect, cache_control)
     if cache_control:
         _tag_cache_breakpoint(messages)
-    for m in messages:
-        m.pop("_ephemeral", None)
     return messages
 
 
@@ -180,7 +174,8 @@ def client_for(provider: str, alias: str, timeout=480):
 
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
-               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3):
+               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
+               cache_key=None, diagnostics=None):
     c = compat(provider)
     dialect = c.get("reasoning")
     client = client_for(provider, alias, client_timeout)

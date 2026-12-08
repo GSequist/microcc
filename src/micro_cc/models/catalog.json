@@ -21,7 +21,8 @@
       },
       "first_event_timeout": 120,
       "compat": {
-        "betas": true
+        "betas": true,
+        "diagnostics": true
       }
     },
     "claude-code": {
@@ -33,7 +34,8 @@
       "ids_from": "anthropic",
       "first_event_timeout": 120,
       "compat": {
-        "betas": true
+        "betas": true,
+        "diagnostics": true
       }
     },
     "bedrock": {
@@ -78,7 +80,10 @@
         "FOUNDRY_BASE_URL": "Paste your Foundry endpoint base URL",
         "FOUNDRY_API_KEY": "Paste your FOUNDRY_API_KEY"
       },
-      "first_event_timeout": 120
+      "first_event_timeout": 120,
+      "compat": {
+        "diagnostics": true
+      }
     },
     "litellm": {
       "name": "LiteLLM",
@@ -95,7 +100,8 @@
         "reasoning": "litellm",
         "cache_control": true,
         "betas": true,
-        "replay_reasoning": true
+        "replay_reasoning": true,
+        "explicit_cache": "12h"
       }
     },
     "openai": {
@@ -110,7 +116,7 @@
       "first_event_timeout": 120,
       "compat": {
         "replay_reasoning": true,
-        "explicit_cache": true
+        "explicit_cache": "12h"
       }
     },
     "azure": {
@@ -126,7 +132,10 @@
         "AZURE_OPENAI_API_KEY": "Paste your AZURE_OPENAI_API_KEY",
         "AZURE_OPENAI_DEPLOYMENT": "Deployment name of a reasoning model (gpt-5 family or newer)"
       },
-      "first_event_timeout": 180
+      "first_event_timeout": 180,
+      "compat": {
+        "explicit_cache": "12h"
+      }
     },
     "openrouter": {
       "name": "OpenRouter",

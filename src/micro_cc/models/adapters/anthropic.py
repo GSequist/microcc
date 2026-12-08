@@ -22,11 +22,14 @@ def response(raw) -> Response:
             "cache_read": getattr(u, "cache_read_input_tokens", 0),
             "cache_write": getattr(u, "cache_creation_input_tokens", 0),
         }
+    miss = getattr(getattr(raw, "diagnostics", None), "cache_miss_reason", None)
     return Response(
         content=raw.content,
         usage=usage,
         stop_reason=getattr(raw, "stop_reason", "") or "",
         stop_details=getattr(raw, "stop_details", None),
+        id=getattr(raw, "id", "") or "",
+        cache_miss_reason=getattr(miss, "type", "") or "",
     )
 
 
@@ -40,9 +43,14 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
     usage = {}
     stop_reason = ""
     stop_details = None
+    message_id, miss_reason = "", ""
 
     async for event in raw_stream:
         if event.type == "message_start":
+            message_id = getattr(event.message, "id", "") or ""
+            # Only when the request sent diagnostics: names where it diverged from the previous request.
+            miss = getattr(getattr(event.message, "diagnostics", None), "cache_miss_reason", None)
+            miss_reason = getattr(miss, "type", "") or ""
             u = getattr(event.message, "usage", None)
             if u:
                 # input_tokens is only the uncached part; the context sent is the sum of all three.
@@ -110,6 +118,7 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
 
     yield {
         "type": "response",
-        "response": Response(content=content, usage=usage, stop_reason=stop_reason, stop_details=stop_details),
+        "response": Response(content=content, usage=usage, stop_reason=stop_reason, stop_details=stop_details,
+                             id=message_id, cache_miss_reason=miss_reason),
         "usage": usage,
     }

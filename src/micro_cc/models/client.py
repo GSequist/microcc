@@ -32,6 +32,11 @@ def cached_client(key: tuple, build):
 
 THINKING_TYPES = ("thinking", "redacted_thinking")
 
+# Prompt cache lifetime on every Anthropic-shaped breakpoint (direct, Bedrock, Vertex, Foundry, LiteLLM):
+# pauses of 5-60 min between user turns are common in a CLI, and each one past 5m rewrote the whole context.
+CACHE_TTL = "1h"
+CACHE_CONTROL = {"type": "ephemeral", "ttl": CACHE_TTL}
+
 
 def _system_hash(msgs, tools=None) -> str:
     """Short hash of the system messages and tool schemas; signed thinking is rejected once either changes."""
@@ -189,12 +194,16 @@ async def model_call(
     client_timeout: int = 480,
     pdf: str | None = None,
     retries: int = 3,
+    cache_key: str | None = None,
+    diagnostics: dict | None = None,
 ) -> Response | ResponseStream | None:
     """Call `model` on `provider` (default: the active one) with the application's message format.
 
     Non-stream calls return Response; streams yield deltas then a final response event.
     None means the request retries were exhausted. An explicit provider pins routing for a
     turn; unknown providers fail instead of silently billing another one.
+    cache_key routes a conversation to one OpenAI cache; diagnostics ({"previous_message_id": id or None})
+    asks Anthropic why the cache missed. Providers that don't take them ignore them.
     """
     from micro_cc.models import catalog, providers
 
@@ -219,6 +228,8 @@ async def model_call(
             client_timeout=client_timeout,
             pdf=pdf,
             retries=retries,
+            cache_key=cache_key,
+            diagnostics=diagnostics,
         )
 
     try:

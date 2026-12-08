@@ -12,7 +12,7 @@ import re
 from anthropic import AsyncAnthropic, AsyncAnthropicBedrockMantle, AsyncAnthropicVertex
 
 from micro_cc.models.adapters.anthropic import response as wrap_response, stream_response
-from micro_cc.models.client import cached_client
+from micro_cc.models.client import CACHE_CONTROL, cached_client
 from micro_cc.models.catalog import (
     PROVIDERS, anthropic_beta_headers, compat, fallback_params, max_output_for, resolve_effort,
     supports_thinking, wants_summarized_display,
@@ -126,7 +126,7 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
     if isinstance(input, str):
         return [], [{"role": "user", "content": input}]
 
-    system, messages, ephemeral = [], [], []
+    system, messages = [], []
     for msg in input:
         role = msg.get("role", "user")
         content = msg.get("content", "")
@@ -159,27 +159,24 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
                 for b in content
             ]
         messages.append({"role": role, "content": content})
-        ephemeral.append(bool(msg.get("_ephemeral")))
 
-    # Tag the last stable message so later loops read the transcript from cache; skip
-    # ephemeral tails (todos reminder). Copy, never mutate: callers reuse these dicts.
-    bp = len(messages) - 1
-    while bp > 0 and ephemeral[bp]:
-        bp -= 1
-    if messages and not ephemeral[bp]:
-        last = dict(messages[bp])
+    # Rolling breakpoint on the last message: every row (reminders included) is persisted, so the next call
+    # finds this entry again. Copy, never mutate: callers reuse these dicts.
+    if messages:
+        last = dict(messages[-1])
         lc = last.get("content")
         if isinstance(lc, str) and lc:
-            last["content"] = [{"type": "text", "text": lc, "cache_control": {"type": "ephemeral"}}]
-            messages[bp] = last
+            last["content"] = [{"type": "text", "text": lc, "cache_control": CACHE_CONTROL}]
+            messages[-1] = last
         elif isinstance(lc, list) and lc and isinstance(lc[-1], dict):
-            last["content"] = [*lc[:-1], {**lc[-1], "cache_control": {"type": "ephemeral"}}]
-            messages[bp] = last
+            last["content"] = [*lc[:-1], {**lc[-1], "cache_control": CACHE_CONTROL}]
+            messages[-1] = last
     return system, messages
 
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
-               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3):
+               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
+               cache_key=None, diagnostics=None):
     betas_on = bool(compat(provider).get("betas"))
     oauth = PROVIDERS.get(provider, {}).get("auth") == "oauth"
     # A venv rebuild may have dropped the optional dependency; reinstall it before building the client.
@@ -216,6 +213,8 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
             params["output_config"] = {"effort": effort}
     params["messages"] = messages
     params["stream"] = stream
+    if diagnostics is not None and compat(provider).get("diagnostics"):
+        params["diagnostics"] = diagnostics  # direct API and Foundry; Bedrock/Vertex reject it
 
     def decode(raw):
         if oauth:

@@ -2,7 +2,7 @@
 
 import json
 
-from micro_cc.models.types import ContentBlock, Response, ResponseStream
+from micro_cc.models.types import ContentBlock, Response, ResponseStream, Usage
 
 
 def _blocks_from_item(item) -> list:
@@ -41,18 +41,26 @@ def _blocks_from_item(item) -> list:
     return []
 
 
+def _usage(u) -> Usage:
+    """input includes cached tokens; cache_write is reported in explicit mode only."""
+    if not u:
+        return {}
+    details = getattr(u, "input_tokens_details", None)
+    return {
+        "input": getattr(u, "input_tokens", 0),
+        "output": getattr(u, "output_tokens", 0),
+        "cache_read": getattr(details, "cached_tokens", 0) or 0,
+        "cache_write": getattr(details, "cache_write_tokens", 0) or 0,
+    }
+
+
 def response(resp) -> Response:
     """Normalize a Responses API result, including non-stream usage."""
     blocks = []
     for item in resp.output:
         blocks.extend(_blocks_from_item(item))
 
-    usage = {}
-    u = getattr(resp, "usage", None)
-    if u:
-        usage["input"] = getattr(u, "input_tokens", 0)
-        usage["output"] = getattr(u, "output_tokens", 0)
-    return Response(content=blocks, usage=usage)
+    return Response(content=blocks, usage=_usage(getattr(resp, "usage", None)))
 
 
 async def stream_response(resp_stream) -> ResponseStream:
@@ -85,10 +93,7 @@ async def stream_response(resp_stream) -> ResponseStream:
             details = getattr(ev.response, "incomplete_details", None)
             if getattr(details, "reason", "") == "max_output_tokens":
                 stop = "max_tokens"
-            u = ev.response.usage
-            if u:
-                usage["input"] = getattr(u, "input_tokens", 0)
-                usage["output"] = getattr(u, "output_tokens", 0)
+            usage = _usage(ev.response.usage)
 
     blocks = [b for item in items for b in _blocks_from_item(item)]
     yield {"type": "response", "response": Response(content=blocks, usage=usage, stop_reason=stop), "usage": usage}

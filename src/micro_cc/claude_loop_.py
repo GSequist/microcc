@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import time
 from functools import partial
@@ -98,6 +99,8 @@ _EMPTY_NUDGE = (  # Injected when a turn ends with no text and no tool call
     "next concrete tool call now, or, if the task is done, give your final answer.\n"
     "</system-reminder>"
 )
+# project_dir -> id of the last main-loop response: Anthropic compares the next request against it (diagnostics).
+_last_message_id: dict = {}
 REPROMPT_LIMIT = 3  # Consecutive empty turns re-prompted before the turn fails
 TRUNCATED_CALL_MSG = (  # Output cap hit mid-call: args may parse yet be silently incomplete
     "Error: not run. Your output hit the token limit while writing this call, so its arguments "
@@ -175,6 +178,8 @@ async def claude_loop(
         return settings_store_.gated_tools() if dangerous_tools is None else dangerous_tools
 
     provider = active_provider()  # pinned for the whole turn
+    # One project is one conversation: its OpenAI cache shard. Hashed, so the folder name never leaves the machine.
+    cache_key = "mcc-" + hashlib.sha256(os.path.abspath(project_dir).encode()).hexdigest()[:24]
 
     mcp_catalog = get_effective_mcp_catalog(project_dir)
 
@@ -326,6 +331,8 @@ async def claude_loop(
                 thinking=True,
                 reasoning_effort=settings_store_.get_setting("reasoning_effort"),
                 stream=True,
+                cache_key=cache_key,
+                diagnostics={"previous_message_id": _last_message_id.get(project_dir)},
             )
 
             if stream is None:
@@ -348,9 +355,11 @@ async def claude_loop(
                     response = event["response"]
                     api_usage = event.get("usage", {})
 
+            if response is not None and response.id:
+                _last_message_id[project_dir] = response.id
             cache_miss = None  # Detect before token_stats overwritten
             if api_usage.get("input"):
-                cache_miss = detect_cache_miss(api_usage, model)
+                cache_miss = detect_cache_miss(api_usage, model, response.cache_miss_reason if response else "")
                 token_stats["input"] = api_usage["input"]
                 token_stats["total_input"] += api_usage["input"]
             if api_usage.get("output"):

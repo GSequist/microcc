@@ -73,7 +73,10 @@ class Scripted:
         self.tools_bytes = []
         self.inputs = []
 
-    async def __call__(self, *, input, model, provider, tools, thinking, stream, reasoning_effort=None):
+    async def __call__(self, *, input, model, provider, tools, thinking, stream, reasoning_effort=None,
+                       cache_key=None, diagnostics=None):
+        self.cache_keys = getattr(self, "cache_keys", []) + [cache_key]
+        self.diagnostics = getattr(self, "diagnostics", []) + [diagnostics]
         self.tools_bytes.append(json.dumps(tools, sort_keys=True))
         self.inputs.append(json.loads(json.dumps(input, default=str)))
         resp = self.responses.pop(0)

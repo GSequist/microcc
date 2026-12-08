@@ -31,6 +31,10 @@ def log_dropped_message(source: str, project_dir: str, count: int) -> None:
         pass
 
 
+# What a stored image becomes: images never reach disk, so after a restart the model is told how to see it again.
+IMAGE_NOTE = "[An image was here and is no longer in context; if it came from a file, read_ it again to see it.]"
+
+
 def _strip_image_content(content):
     """Replace image blocks with a text placeholder, recursing into tool_result; images never reach disk."""
     if not isinstance(content, list):
@@ -40,7 +44,7 @@ def _strip_image_content(content):
         if not isinstance(block, dict):
             out.append(block)
         elif block.get("type") == "image":
-            out.append({"type": "text", "text": "[image omitted from history]"})
+            out.append({"type": "text", "text": IMAGE_NOTE})
         elif block.get("type") == "tool_result" and isinstance(block.get("content"), list):
             out.append({**block, "content": _strip_image_content(block["content"])})
         else:
@@ -92,7 +96,7 @@ def normalize_message(msg: dict) -> dict:
                     })
             elif isinstance(item, dict):
                 if item.get("type") == "image":
-                    normalized["content"].append({"type": "text", "text": "[image omitted from history]"})
+                    normalized["content"].append({"type": "text", "text": IMAGE_NOTE})
                 elif item.get("type") == "tool_result" and isinstance(item.get("content"), list):
                     normalized["content"].append({**item, "content": _strip_image_content(item["content"])})
                 else:

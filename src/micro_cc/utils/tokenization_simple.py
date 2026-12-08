@@ -86,7 +86,7 @@ def erase_token_stats(project_dir: str) -> None:
         pass
 
 
-CACHE_TTL_S = 5 * 60  # Cache TTL and miss detection for prompt caching
+CACHE_TTL_S = 60 * 60  # Anthropic breakpoints use ttl 1h (models.client.CACHE_TTL); an idle gap past it is the miss
 _CACHE_MISS_FLOOR = 5_000
 _last_call_time: float | None = None
 _last_model: str | None = None
@@ -102,8 +102,9 @@ def record_prompt_segments(tools: list, system_msgs: list) -> None:
     del _segment_hashes[:-2]
 
 
-def detect_cache_miss(usage: dict, model: str) -> dict | None:
-    """Detect cache miss from API usage vs previous call."""
+def detect_cache_miss(usage: dict, model: str, server_reason: str = "") -> dict | None:
+    """Detect cache miss from API usage vs previous call; server_reason is Anthropic's diagnostics verdict
+    (system_changed, messages_changed, ...) when the request asked for one."""
     global _last_call_time, _last_model
 
     now = time.monotonic()
@@ -131,6 +132,7 @@ def detect_cache_miss(usage: dict, model: str) -> dict | None:
         "idle_s": max(0.0, now - prev_time),
         "model_changed": prev_model is not None and prev_model != model,
         "changed_segments": changed,
+        "server_reason": server_reason,
     }
 
 

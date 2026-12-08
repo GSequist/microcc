@@ -38,6 +38,9 @@ class Response:
     # Anthropic naming ("max_tokens", "refusal", ...); other adapters map onto it, "" if unknown.
     stop_reason: str = ""
     stop_details: object = None
+    # Anthropic message id (the next call's diagnostics.previous_message_id) and the server's cache-miss verdict.
+    id: str = ""
+    cache_miss_reason: str = ""
 
 
 class TextDelta(TypedDict):

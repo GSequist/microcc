@@ -42,10 +42,13 @@ def _usage(raw) -> Usage:
     u = getattr(raw, "usage", None)
     if not u:
         return {}
-    return {
-        "input": getattr(u, "prompt_tokens", 0),
-        "output": getattr(u, "completion_tokens", 0),
-    }
+    usage = {"input": getattr(u, "prompt_tokens", 0), "output": getattr(u, "completion_tokens", 0)}
+    # Only when the server reports caching (LiteLLM, OpenRouter): an absent field must not read as a miss.
+    cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+    if cached is not None:
+        usage["cache_read"] = cached
+        usage["cache_write"] = getattr(u, "cache_creation_input_tokens", 0) or 0  # LiteLLM's Anthropic field
+    return usage
 
 
 def response(raw, *, reasoning: Reasoning = "none") -> Response:

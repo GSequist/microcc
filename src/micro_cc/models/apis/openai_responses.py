@@ -4,8 +4,10 @@ Reasoning models reject function tools on /v1/chat/completions while reasoning i
 so they go through client.responses.create. Two compat flags split the providers:
   replay_reasoning  resend reasoning items (id + encrypted_content) so chain-of-thought
                     survives multi-tool turns under zero data retention (store forced off)
-  explicit_cache    system prompts as developer items with prompt_cache_breakpoint tags;
-                    without it they join into the top-level `instructions` string
+  explicit_cache    the cache TTL ("12h" or "30m"): system prompts as developer items with
+                    prompt_cache_breakpoint tags, explicit mode with that TTL and a per-conversation
+                    prompt_cache_key; without it the system prompts join into the top-level `instructions`
+                    string and the provider caches implicitly
 """
 
 import json
@@ -76,7 +78,7 @@ def _user(content: list) -> list:
 
 def to_responses(anthropic_msgs: list, replay_reasoning=False, explicit_cache=False) -> tuple:
     """Anthropic-format transcript -> (instructions or None, Responses input items).
-    With explicit_cache, cache_control/_ephemeral ride on items for _add_cache_breakpoints."""
+    With explicit_cache, cache_control rides on system items for _add_cache_breakpoints."""
     instructions, out = [], []
     for msg in anthropic_msgs:
         role = msg.get("role")
@@ -97,15 +99,12 @@ def to_responses(anthropic_msgs: list, replay_reasoning=False, explicit_cache=Fa
         elif role == "user" and isinstance(content, list):
             out += _user(content)
         else:
-            item = {"role": role, "content": content}
-            if explicit_cache and msg.get("_ephemeral"):
-                item["_ephemeral"] = True
-            out.append(item)
+            out.append({"role": role, "content": content})
     return ("\n\n".join(instructions) if instructions else None), out
 
 
-# OpenAI matches against the latest 80 breakpoints in a request (writes only the latest 4).
-MAX_CACHE_BREAKPOINTS = 80
+# Explicit-mode lookups use the first 2 breakpoints (system + memory) and the latest 50; writes only the latest 4.
+MAX_CACHE_BREAKPOINTS = 50
 
 
 def _taggable_field(msg: dict) -> str | None:
@@ -135,19 +134,17 @@ def _tag_cache_breakpoint(msg: dict) -> dict:
 
 
 def _add_cache_breakpoints(items: list) -> list:
-    """Tag caller-marked items plus the latest stable taggable items, so the previous call's tail is
-    re-sent as a lookup point (explicit mode has no lookback). Internal markers are stripped."""
+    """Tag caller-marked items plus the latest taggable items, so the previous call's tail is
+    re-sent as a lookup point (explicit mode has no lookback). cache_control markers are stripped."""
     if not items:
         return items
     explicit = {i for i, m in enumerate(items) if m.get("cache_control")}
-    stable = [i for i in range(len(items) - 1, -1, -1)
-              if i not in explicit and not items[i].get("_ephemeral") and _taggable_field(items[i]) is not None]
-    rolling = set(stable[:max(MAX_CACHE_BREAKPOINTS - len(explicit), 0)])
+    taggable = [i for i in range(len(items) - 1, -1, -1) if i not in explicit and _taggable_field(items[i]) is not None]
+    rolling = set(taggable[:max(MAX_CACHE_BREAKPOINTS - len(explicit), 0)])
     out = []
     for i, m in enumerate(items):
         m = _tag_cache_breakpoint(m) if (i in explicit or i in rolling) else dict(m)
         m.pop("cache_control", None)
-        m.pop("_ephemeral", None)
         out.append(m)
     return out
 
@@ -159,9 +156,10 @@ def client_for(provider: str, alias: str, timeout=480):
 
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
-               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3):
+               thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
+               cache_key=None, diagnostics=None):
     c = compat(provider)
-    replay, cache = bool(c.get("replay_reasoning")), bool(c.get("explicit_cache"))
+    replay, cache_ttl = bool(c.get("replay_reasoning")), c.get("explicit_cache")
     client = client_for(provider, alias, client_timeout)
 
     instructions, transcript = None, False
@@ -174,9 +172,9 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     elif isinstance(input, str):
         resp_input = input
     else:
-        instructions, resp_input = to_responses(input, replay, cache)
+        instructions, resp_input = to_responses(input, replay, bool(cache_ttl))
         transcript = True
-        if cache:
+        if cache_ttl:
             resp_input = _add_cache_breakpoints(resp_input)
 
     params = {
@@ -191,8 +189,11 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
         params["include"] = ["reasoning.encrypted_content"]
     if instructions:
         params["instructions"] = instructions
-    if cache and transcript:
-        params["prompt_cache_options"] = {"mode": "explicit"}
+    if cache_ttl and transcript:
+        # A user catalog may still say `true`: explicit mode with the provider's default TTL.
+        params["prompt_cache_options"] = {"mode": "explicit", **({"ttl": cache_ttl} if isinstance(cache_ttl, str) else {})}
+        if cache_key:
+            params["prompt_cache_key"] = cache_key  # one conversation lands on one cache shard
     resp_tools = tools_to_responses(tools) if tools else None
     if resp_tools:
         params["tools"] = resp_tools

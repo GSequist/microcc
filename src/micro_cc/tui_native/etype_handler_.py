@@ -191,8 +191,11 @@ async def handle_question_asked(app, event, container, tool_call_rows, approval_
 
 
 async def handle_cache_invalidate(app, event, container, tool_call_rows, approval_rows):
-    """Flash cache miss reason: model switch, idle gap, or bare cache miss."""
-    if event.get("model_changed"):
+    """Flash cache miss reason: the server's diagnosis, else model switch, idle gap, or bare cache miss."""
+    server = event.get("server_reason")
+    if server and server not in ("previous_message_not_found", "unavailable"):
+        reason = server.replace("_", " ")  # "system_changed" -> "system changed"
+    elif event.get("model_changed"):
         reason = "model switch"
     elif event.get("changed_segments"):
         reason = " + ".join(event["changed_segments"]) + " changed"
