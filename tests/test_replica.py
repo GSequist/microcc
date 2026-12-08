@@ -178,6 +178,28 @@ class CopyTests(ReplicaCase):
         self.assertEqual(len(local_rows(self.pd)), 22)
         self.assertEqual(window_base(load_msgs(self.pd)), 19)
 
+    def test_a_hydrated_history_is_byte_identical_tool_input_key_order_included(self):
+        """A wiped machine rebuilds messages.jsonl from Postgres byte for byte: the prompt sent from it, tool input key
+        order included, is the one the cache and the thinking signatures were made over."""
+        edit = {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "edit_",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"}}]}
+        result = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}
+        store_msgs(self.pd, transcript(4) + [edit, result])
+        original = (_get_storage_dir(self.pd) / "messages.jsonl").read_bytes()
+        self.wipe_local()
+        self.assertIsNone(claim_writer(self.pd))
+        self.assertEqual((_get_storage_dir(self.pd) / "messages.jsonl").read_bytes(), original)
+        self.assertEqual(list(load_msgs(self.pd)[4]["content"][0]["input"]), ["file_path", "old_string", "new_string"])
+
+    def test_a_jsonb_column_from_an_older_version_becomes_json(self):
+        from micro_cc.postgres_store import schema_
+        with pg_store_._connect() as conn:
+            conn.execute("ALTER TABLE micro_cc_messages ALTER COLUMN message TYPE jsonb USING message::jsonb")
+        with patch.object(schema_, "_messages_table_ready", False), pg_store_._connect() as conn:
+            kind = conn.execute("SELECT data_type FROM information_schema.columns WHERE table_name = "
+                                "'micro_cc_messages' AND column_name = 'message'").fetchone()[0]
+        self.assertEqual(kind, "json")
+
     def test_search_and_the_gate_read_the_whole_local_history(self):
         store_msgs(self.pd, transcript(30))
         fold(self.pd, 20, "S20")

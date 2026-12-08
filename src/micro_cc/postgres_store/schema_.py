@@ -40,10 +40,19 @@ def _ensure_messages_table(conn) -> None:
             CREATE TABLE IF NOT EXISTS micro_cc_messages (
                 id BIGSERIAL PRIMARY KEY,
                 project_hash TEXT NOT NULL REFERENCES micro_cc_sessions(project_hash) ON DELETE CASCADE,
-                message JSONB NOT NULL,
+                message JSON NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
+        # json, not jsonb: jsonb re-sorts object keys, so a row hydrated onto a fresh machine came back with tool
+        # input keys reordered, changing the prompt bytes (cache rewrite, replayed thinking refused). json keeps the
+        # text as sent. Rows stored before this keep jsonb's order; the ALTER can't restore what jsonb threw away.
+        cur.execute("""
+            SELECT data_type FROM information_schema.columns
+            WHERE table_name = 'micro_cc_messages' AND column_name = 'message' AND table_schema = current_schema()
+        """)
+        if cur.fetchone()[0] == "jsonb":
+            cur.execute("ALTER TABLE micro_cc_messages ALTER COLUMN message TYPE json USING message::json")
         cur.execute("""
             CREATE INDEX IF NOT EXISTS micro_cc_messages_project_hash_id_idx
             ON micro_cc_messages (project_hash, id)
