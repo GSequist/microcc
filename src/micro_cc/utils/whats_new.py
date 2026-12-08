@@ -6,7 +6,7 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
-    "0.2.152": [
+    "0.2.154": [
         "Cheaper long sessions: Claude's prompt cache now lives 1 hour instead of 5 minutes, so coming back after a "
         "coffee or a long read re-reads your conversation from cache (a fraction of the price) instead of paying for all of it again",
         "OpenAI, Azure and GPT via LiteLLM cache for 12 hours, pinned to your conversation, and a cache miss on them is now flagged like Claude's",
