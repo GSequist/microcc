@@ -26,6 +26,9 @@ def normalize_path(raw: str) -> str:
     p = raw.strip().strip("\"'").strip()
     drive = len(p) >= 2 and p[1] == ":" and p[0].isalpha()
     windows = drive or p.startswith("\\\\")
+    if drive and len(p) > 2 and p[2] not in "\\/" and is_wsl():  # bash ate the backslashes: C:\Users\x -> C:Usersx
+        raise ValueError(f"{p!r} lost its backslashes (bash strips them). Put the path in quotes, e.g. microcc \"C:\\Users\\you\\Docs\", "
+                         "or run microcc alone and paste it at the prompt.")
     if windows and is_wsl():
         try:
             out = subprocess.run(["wslpath", "-u", p], capture_output=True, text=True, timeout=5)
@@ -124,6 +127,12 @@ def recent_projects() -> list[dict]:
     return [{"path": p, "used": t} for p, t in sorted(used_by_path.items(), key=lambda kv: -kv[1])]
 
 
+def show_path(p: str) -> str:
+    """Path as the user knows it: C:\\Users\\x under WSL for /mnt/c/Users/x, unchanged elsewhere."""
+    m = re.fullmatch(r"/mnt/([a-z])(/.*)?", p)
+    return f"{m[1].upper()}:{(m[2] or '/').replace('/', chr(92))}" if m and is_wsl() else p
+
+
 def ago(ts: float) -> str:
     s = max(0, time.time() - ts)
     for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
@@ -152,33 +161,179 @@ def resolve_launch_dir(arg: str | None) -> str:
         sys.exit(0)
 
     if arg:
-        return confirm_create(normalize_path(arg))
+        try:
+            return confirm_create(normalize_path(arg))
+        except ValueError as e:
+            sys.exit(f"micro-cc: {e}")
     cwd = os.getcwd()
     recent = recent_projects()
     used_here = any(r["path"] == cwd for r in recent)
     # home (~, or C:\Users\<name> under WSL): where a fresh terminal lands, so always offer the picker there
     at_home = cwd == os.path.expanduser("~") or bool(re.fullmatch(r"/mnt/[a-z]/Users/[^/]+", cwd))
-    if not interactive or not (at_home or (recent and not used_here)):
+    # drive roots, Windows/Program Files/ProgramData, C:\Users (admin PowerShell lands in System32): never a real project
+    system = bool(re.fullmatch(r"/|/mnt(/[a-z])?|/mnt/[a-z]/(Windows|Program Files( \(x86\))?|ProgramData)(/.*)?|/mnt/[a-z]/Users", cwd))
+    if not interactive or not (at_home or system or (recent and not used_here)):
         return cwd
 
+    def menu(header: str, rows: list[str], footer: str, start: int = 0) -> tuple[str, int | str]:
+        """Pick a row: arrows + Enter in a terminal (typing starts free text), numbers otherwise.
+        Returns ("enter"|"left"|"esc", row) or ("text", typed)."""
+        try:
+            import termios, tty
+            fd = sys.stdin.fileno()
+            saved = termios.tcgetattr(fd)
+        except (ImportError, OSError, ValueError):  # no termios (native Windows) or stdin isn't a real tty
+            saved = None
+        if saved is None:
+            print(f"\n{header}\n")
+            for i, r in enumerate(rows[:40], 1):
+                print(f"  {i:>2}  {r}")
+            print(f"  …{len(rows) - 40} more: type a name" if len(rows) > 40 else "")
+            while True:
+                line = ask(f"Number, or a name or folder path (Enter = {start + 1}, u = up, q = back) > ")
+                if not line:
+                    return "enter", start
+                if line.isdigit() and 1 <= int(line) <= len(rows):
+                    return "enter", int(line) - 1
+                if line.lower() in ("u", "up", ".."):
+                    return "left", start
+                if line.lower() in ("q", "back"):
+                    return "esc", start
+                if not line.isdigit():
+                    return "text", line
+                print(f"  pick 1–{len(rows)}")
+        out, sel, typed, drawn, result = sys.stdout, start, None, 0, None
+        bold, dim, inv, off = "\x1b[1m", "\x1b[2m", "\x1b[7m", "\x1b[0m"
+        try:
+            tty.setcbreak(fd, termios.TCSANOW)  # NOW: don't discard keys typed ahead
+            out.write("\x1b[?25l")
+            while result is None:
+                size = shutil.get_terminal_size()
+                room = max(3, size.lines - header.count("\n") - 5)
+                top = max(0, min(sel - room // 2, len(rows) - room))
+                lines = [bold + h[:size.columns - 1] + off for h in header.split("\n")] + [""]
+                lines += [(inv if i == sel else "") + f"  {'▸' if i == sel else ' '} {rows[i]}"[:size.columns - 1] + off for i in range(top, min(len(rows), top + room))]
+                lines += ["", dim + (f"  Type a name or paste a path, then Enter (Esc cancels):  {typed}_" if typed is not None else f"  {footer}")[:size.columns - 1] + off]
+                out.write((f"\x1b[{drawn}A\r\x1b[J" if drawn else "") + "\n".join(lines) + "\n")
+                out.flush()
+                drawn = len(lines)
+                chunk = os.read(fd, 4096).decode("utf-8", "ignore")
+                if not chunk:
+                    sys.exit(0)
+                for tok in re.findall(r"\x1b\[[0-9;?]*[A-Za-z~]|\x1bO[A-Za-z]|\x1b|\r\n|.", chunk, re.S):
+                    if typed is not None:
+                        if tok in ("\r", "\n", "\r\n"):
+                            result = ("text", typed.strip()) if typed.strip() else None
+                            typed = typed if result else None
+                        elif tok == "\x1b":
+                            typed = None
+                        elif tok in ("\x7f", "\x08"):
+                            typed = typed[:-1] or None
+                        elif tok.isprintable():
+                            typed += tok
+                    elif tok in ("\x1b[A", "\x1bOA"):
+                        sel = (sel - 1) % len(rows)
+                    elif tok in ("\x1b[B", "\x1bOB"):
+                        sel = (sel + 1) % len(rows)
+                    elif tok in ("\r", "\n", "\r\n", "\x1b[C", "\x1bOC"):
+                        result = ("enter", sel)
+                    elif tok in ("\x1b[D", "\x1bOD"):
+                        result = ("left", sel)
+                    elif tok == "\x1b":
+                        result = ("esc", sel)
+                    elif tok.isprintable() and not tok.isspace():
+                        typed = tok
+                    if result:
+                        break
+        except KeyboardInterrupt:
+            print()
+            sys.exit(0)
+        finally:
+            if drawn:
+                out.write(f"\x1b[{drawn}A\r\x1b[J")
+            out.write("\x1b[?25h")
+            out.flush()
+            termios.tcsetattr(fd, termios.TCSANOW, saved)
+        return result
+
+    def browse() -> str | None:
+        """Folder navigator from the Windows home (WSL) or ~; returns the chosen folder, None to go back."""
+        m = re.match(r"/mnt/[a-z]/Users/[^/]+", cwd)
+        here = m[0] if m else os.path.expanduser("~")
+        if not m and is_wsl():  # ask Windows for the profile folder (cwd on C: because cmd.exe refuses UNC dirs)
+            try:
+                win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], cwd="/mnt/c", capture_output=True, text=True, timeout=15).stdout.strip()
+                mapped = subprocess.run(["wslpath", "-u", win], capture_output=True, text=True, timeout=5).stdout.strip()
+                here = mapped if win and "%" not in win and os.path.isdir(mapped) else here
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        skip = {"appdata", "application data", "local settings", "cookies", "nethood", "printhood", "recent", "sendto",
+                "start menu", "templates", "my documents", "documents and settings", "programdata", "windows",
+                "$recycle.bin", "system volume information", "program files", "program files (x86)"}
+        favourite = ("desktop", "documents", "downloads", "onedrive")
+        profile = here
+        while True:
+            # the profile and its Desktop/Documents/Downloads/OneDrive hold everything the user owns: never a project
+            big = here == profile or (os.path.dirname(here) == profile and os.path.basename(here).lower().startswith(favourite))
+            try:
+                names = [d.name for d in os.scandir(here) if d.is_dir() and not d.name.startswith((".", "$")) and d.name.lower() not in skip]
+            except OSError:
+                names = []
+            names.sort(key=lambda n: (not n.lower().startswith(favourite), n.lower()))
+            items = ([] if big else [("Use this folder", "use")]) + [(n + "/", n) for n in names] + [("New project folder here…", "new")]
+            header = f"  {show_path(here)}"
+            if big:
+                header += "\n  Too big to work in: micro-cc would search all of it.\n  Open a folder, or make a new project folder here."
+            kind, val = menu(header, [label for label, _ in items], "↑↓ move  → open  ← up  Enter choose  Esc back  or type a name")
+            if kind == "esc":
+                return None
+            if kind == "left":
+                here = os.path.dirname(here) if os.path.dirname(here) != here else here
+            elif kind == "enter" and items[val][1] == "use":
+                return here
+            elif kind == "enter" and items[val][1] != "new":
+                here = os.path.join(here, items[val][1])
+            else:  # "New project folder here…" row, or free text: a path, an existing folder name, or a new name
+                text = ask("  Name for the new folder: ") if kind == "enter" else val
+                if not text:
+                    continue
+                if any(c in text for c in "/\\:~"):
+                    try:
+                        return confirm_create(normalize_path(text))
+                    except ValueError as e:
+                        print(f"  {e}")
+                elif kind == "text" and text.lower() in {n.lower() for n in names}:
+                    here = os.path.join(here, next(n for n in names if n.lower() == text.lower()))
+                elif kind == "enter" or ask(f"  No folder called '{text}' here. Make it? [Y/n] ").lower() in ("", "y", "yes"):
+                    path = os.path.join(here, text)
+                    os.makedirs(path, exist_ok=True)
+                    return path
+
     shown = [r for r in recent if r["path"] != cwd][:9]
-    where = "your home folder" if at_home else "a folder micro-cc hasn't used yet"
-    print(f"\nmicro-cc keeps one conversation per folder. You're in {where}:\n  {cwd}\n")
-    print(f"  Enter   {'continue' if used_here else 'start'} here")
+    where = "your home folder" if at_home else "a system folder" if system else "a folder micro-cc hasn't used yet"
+    header = f"micro-cc keeps one conversation per folder.\nYou're in {where}: {show_path(cwd)}"
+    if system:
+        header += "\nA system folder is slow to work in: micro-cc would search all of it."
+    header += "\n\nWhere do you want to work?"
     width = max((len(os.path.basename(r["path"])) for r in shown), default=0)
-    for i, r in enumerate(shown, 1):
-        print(f"  {i}       {os.path.basename(r['path']).ljust(width)}  {ago(r['used']):>9}   {r['path']}")
-    print(f"\n  …or type a name to make a new project folder, or paste a folder path.\n")
+    items = [] if (system or at_home) else [(f"{'Continue' if used_here else 'Start'} here", cwd)]  # a home or system folder is never a project
+    items += [(f"{os.path.basename(r['path']).ljust(width)}  {ago(r['used']):>9}   {show_path(r['path'])}", r["path"]) for r in shown]
+    items += [("Browse folders…", "")]
     while True:
-        choice = ask("> ")
-        if not choice:
-            return cwd
-        if choice.isdigit() and 1 <= int(choice) <= len(shown):
-            return shown[int(choice) - 1]["path"]
-        if any(c in choice for c in "/\\:~"):
-            return confirm_create(normalize_path(choice))
-        if choice.isdigit():
-            print(f"  pick 1–{len(shown)}, or press Enter" if shown else "  type a name, or press Enter")
-            continue
-        base = os.path.dirname(shown[0]["path"]) if shown else cwd  # new projects sit next to the latest one
-        return confirm_create(os.path.join(base, choice))
+        kind, val = menu(header, [label for label, _ in items], "↑↓ move  Enter choose  or type a new name / paste a path")
+        if kind == "enter" and items[val][1]:
+            return items[val][1]
+        if kind == "enter":
+            picked = browse()
+            if picked:
+                return picked
+        elif kind == "text":
+            if any(c in val for c in "/\\:~"):
+                try:
+                    return confirm_create(normalize_path(val))
+                except ValueError as e:
+                    print(f"  {e}")
+            elif shown and not system:  # new projects sit next to the latest one
+                return confirm_create(os.path.join(os.path.dirname(shown[0]["path"]), val))
+            else:
+                print("  Use Browse folders to choose where the new folder goes.")

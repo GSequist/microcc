@@ -14,7 +14,7 @@ from micro_cc.tui_native.diff_viewer_ import build_diff_lines
 from micro_cc.tui_native.glyphs_ import glyph
 from micro_cc.tui_native.md_render_ import render_md
 from micro_cc import mods_
-from micro_cc.utils import chart_, status_marker, subagent_notice_, theme_store_
+from micro_cc.utils import chart_, process_notice_, status_marker, subagent_notice_, theme_store_
 
 _MAX_EXPANDED_LINES = 40
 
@@ -62,7 +62,7 @@ def _notice(notice, msg, queued=False):
     for i, n in enumerate(notes):
         color = status_marker.color(n["status"])
         line = Text.assemble(
-            (f"{glyph('subagent')} ", "dim"), (status_marker.SYMBOL.get(n["status"], "?"), color),
+            (f"{glyph(notice.get('glyph', 'subagent'))} ", "dim"), (status_marker.SYMBOL.get(n["status"], "?"), color),
             (f" {n['name']}", "bold"), (f" — {n['summary']}", "dim" if queued else theme_store_.get("fg")),
             *([(f"   ({hint})", "dim italic")] if expandable and i == 0 else []),
         )
@@ -81,12 +81,12 @@ def _notice(notice, msg, queued=False):
 
 
 def _user(msg, r):
-    notice = subagent_notice_.parse(msg["content"])
+    notice = subagent_notice_.parse(msg["content"]) or process_notice_.parse(msg["content"])
     return _notice(notice, msg) if notice else _user_line(msg["content"])
 
 
 def _user_queued(msg, r):
-    notice = subagent_notice_.parse(msg["content"])
+    notice = subagent_notice_.parse(msg["content"]) or process_notice_.parse(msg["content"])
     return _notice(notice, msg, queued=True) if notice else _user_line(msg["content"], queued=True)
 
 

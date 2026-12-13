@@ -503,7 +503,12 @@ async def cmd_projects(app, arg: str = ""):
         app._flash_status("~ busy — esc first", seconds=3)
         return
     if arg:
-        await _switch_project(app, normalize_path(arg))
+        try:
+            path = normalize_path(arg)
+        except ValueError as e:
+            await app._mount_row({"type": "error", "content": str(e)})
+            return
+        await _switch_project(app, path)
         return
     rows = [r for r in recent_projects() if r["path"] != app._project_dir]
     if not rows:
@@ -525,7 +530,11 @@ async def cmd_new(app, arg: str = ""):
                               f"{os.path.dirname(app._project_dir)} and opens it. A full path works too."})
         return
     if any(c in arg for c in "/\\:~"):
-        path = normalize_path(arg)
+        try:
+            path = normalize_path(arg)
+        except ValueError as e:
+            await app._mount_row({"type": "error", "content": str(e)})
+            return
     else:
         path = os.path.join(os.path.dirname(app._project_dir), arg.strip())
     try:

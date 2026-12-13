@@ -547,6 +547,22 @@
         },
         "openai": "gpt-6.1-sol"
       }
+    },
+    "gpt-6.3-astra": {
+      "name": "GPT-6.3 Astra",
+      "context_window": 1050000,
+      "max_output": 128000,
+      "reasoning": {
+        "levels": ["minimal", "low", "medium", "high"],
+        "default": "medium"
+      },
+      "ids": {
+        "litellm": {
+          "id": "openai.gpt-6.3-astra",
+          "api": "openai-responses"
+        },
+        "openai": "gpt-6.3-astra"
+      }
     }
   }
 }
