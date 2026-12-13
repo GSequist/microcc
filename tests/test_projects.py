@@ -123,8 +123,9 @@ def _recent_and_picker(base: str):
     fresh = os.path.join(base, "fresh")
     os.makedirs(fresh)
 
-    old_home = os.environ.get("HOME")
+    old_home, real_wsl = os.environ.get("HOME"), projects_.is_wsl
     os.environ["HOME"] = home
+    projects_.is_wsl = lambda: False  # navigation runs from the fake HOME; the WSL profile lookup is test_browse_wsl_profile
     try:
         _check([r["path"] for r in projects_.recent_projects()], [b, a], "recent: newest first, missing/empty skipped")
 
@@ -194,6 +195,31 @@ def _recent_and_picker(base: str):
         # not a terminal (scripts, CI): never prompt
         _check(projects_.resolve_launch_dir(None) == os.getcwd(), True, "non-interactive keeps cwd")
     finally:
+        projects_.is_wsl = real_wsl
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+
+
+def test_browse_wsl_profile():
+    """Real WSL only: Browse opens at the Windows profile (cmd.exe %USERPROFILE%), not at HOME."""
+    if not projects_.is_wsl():
+        return
+    import subprocess
+    win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], cwd="/mnt/c", capture_output=True, text=True, timeout=15).stdout.strip()
+    base = tempfile.mkdtemp(dir=REPO, prefix=".test_projects_")
+    home, fresh = os.path.join(base, "home"), os.path.join(base, "fresh")
+    os.makedirs(home)
+    os.makedirs(fresh)
+    old_home = os.environ.get("HOME")
+    os.environ["HOME"] = home
+    try:  # rows with no history: Start here, Browse
+        _, screen = _pick("2\nq\n\n", fresh)
+        if not win or "%" in win or win not in screen:
+            _fail(f"browse under WSL should open at the Windows profile {win!r}, not HOME:\n{screen}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
         if old_home is None:
             os.environ.pop("HOME", None)
         else:
@@ -217,5 +243,6 @@ def test_open_headless():
 if __name__ == "__main__":
     test_normalize()
     test_recent_and_picker()
+    test_browse_wsl_profile()
     test_open_headless()
     print("ok")
