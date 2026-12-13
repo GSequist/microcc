@@ -20,18 +20,26 @@ def _banner_template(c: str, dim: str) -> str:
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/] [{c}]8b[/]         [{c}]88[/]         [{c}]8b[/]       [{c}]d8[/] [bold {c}]\u00b7[/] [{c}]8b[/]         [{c}]8b[/]
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/] [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/] [{c}]88[/]         [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]a8[/][{dim}]"[/]   [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/] [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/]
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/]  [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/] [{c}]88[/]          [{dim}]`"[/][{c}]YbbdP[/][{dim}]"'[/]     [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/]  [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/]
-[{dim} italic]Knowledge work is, by extension, a coding problem.[/]
+[{dim} italic]{TAGLINE}[/]
 
 [{c}]enter[/] [{dim}]submit[/] [{dim}]\u00b7[/] [{c}]esc[/] [{dim}]interrupt[/] [{dim}]\u00b7[/] [{c}]/[/] [{dim}]commands[/]
 """
 
 
-# Two-row wordmark for small surfaces (microcc-watch); the dot is drawn in the dim color.
-TINY = (
-    "█▀▄▀█ █ █▀▀ █▀█ █▀█   █▀▀ █▀▀",
-    "█ ▀ █ █ █▄▄ █▀▄ █▄█ · █▄▄ █▄▄",
-)
+def wordmark() -> list[str]:
+    """The splash's wordmark rows and tagline as plain text (for cell-grid surfaces such as microcc-watch)."""
+    from rich.text import Text
+    lines = Text.from_markup(_banner_template("default", "default")).plain.splitlines()
+    return lines[: lines.index(TAGLINE) + 1]
 
+
+TAGLINE = "Knowledge work is, by extension, a coding problem."
+
+
+def small() -> list[str]:
+    """The splash wordmark in three rows (top stroke, the row with the ·, the base): same letters, less height."""
+    art = wordmark()
+    return [art[3], art[5], art[7]]
 
 def banner() -> tuple[str, str]:
     """Return (splash_markup, chosen_hue); hue for matching wordmark color."""

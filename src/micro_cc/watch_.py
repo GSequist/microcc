@@ -172,17 +172,19 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     x, y, w, h = inner
     x, w = x + 1, w - 2  # one column of air inside the frame
 
-    if w >= len(banner_.TINY[0]) + 20 and h >= 12:  # the wordmark only where it leaves room for the run
-        mark = cells_.style(fg=hue, bold=True)
-        for i, row in enumerate(banner_.TINY):
-            at = x
-            for part in row.split("·"):
-                at = grid.put(at, y + i, part, mark)
-                if at < x + len(row):
-                    at = grid.put(at, y + i, "·", dim)
-        label = "watch · read-only"
-        grid.put(x + w - len(label), y + 1, label, dim)
-        y, h = y + 3, h - 3
+    mark = banner_.small()  # the splash wordmark in three rows, colored as the splash: letters hue, punctuation dim
+    keys = "q quit · ↑↓ scroll · f follow"
+    if w >= max(len(r) for r in mark) and h >= 16:
+        letter, dot = cells_.style(fg=hue), cells_.style(fg=hue, bold=True)
+        for i, row in enumerate(mark):
+            for col, ch in enumerate(row):
+                if ch != " ":
+                    grid.put(x + col, y + i, ch, dot if ch == "·" else (letter if ch.isalnum() else dim))
+        y += len(mark)
+        h -= len(mark)
+        grid.put(x, y, banner_.TAGLINE[:max(0, w - len(keys) - 2)], cells_.style(fg=dim_c, italic=True))
+    grid.put(x + w - len(keys), y, keys, cells_.style(fg=accent))
+    y, h = y + 2, h - 2
 
     if run is None:
         grid.put(x, y + 1, f"{spin} waiting for a headless run to start here", dim)
@@ -249,7 +251,7 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
         grid.put(x + w - tail, yy, right, dim)
         grid.put(x + w - BAR_CELLS, yy, bar, cells_.style(fg=accent if step["end"] is None else dim_c))
 
-    hint = "↑↓ scroll · f follow · q quit"
+    hint = "q quit"
     base = y + h - len(bottom)
     for i, (text, sid) in enumerate(bottom):
         room = w - len(hint) - 2 if i == len(bottom) - 1 else w  # the last row shares its line with the hint
@@ -324,21 +326,29 @@ def watch_() -> None:
             prev = grid
             if not select.select([fd], [], [], TICK_S)[0]:
                 continue
-            key = os.read(fd, 64).decode("utf-8", errors="ignore")
-            if key in ("q", "\x03", "\x1b"):
+            raw = os.read(fd, 64).decode("utf-8", errors="ignore")
+            csi_u = re.fullmatch(r"\x1b\[(\d+)(?:;(\d+))?(?::\d+)?u", raw)
+            if csi_u:
+                code, mods = int(csi_u.group(1)), int(csi_u.group(2) or 1) - 1
+                key = "\x03" if mods & 4 and code in (99, 67) else ("\x1b" if code == 27 else chr(code))
+            else:
+                key = raw
+            if key in ("q", "Q", "\x03", "\x1b", "\x04"):
                 break
-            if key in ("\x1b[A", "k"):
+            if key in ("\x1b[A", "\x1bOA", "k"):
                 follow, scroll = False, max(0, scroll - 1)
-            elif key in ("\x1b[B", "j"):
+            elif key in ("\x1b[B", "\x1bOB", "j"):
                 follow, scroll = False, scroll + 1
-            elif key in ("\x1b[5~",):
+            elif key == "\x1b[5~":
                 follow, scroll = False, max(0, scroll - 10)
-            elif key in ("\x1b[6~",):
+            elif key == "\x1b[6~":
                 follow, scroll = False, scroll + 10
-            elif key in ("f", "G"):
+            elif key in ("f", "G", "\x1b[F", "\x1b[4~"):
                 follow = True
-            elif key == "g":
+            elif key in ("g", "\x1b[H", "\x1b[1~"):
                 follow, scroll = False, 0
+    except KeyboardInterrupt:  # ctrl-c delivered as a signal: leave cleanly too
+        pass
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         out.write("\x1b[?25h\x1b[?1049l")

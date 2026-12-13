@@ -34,7 +34,7 @@ def _write_events(home: Path, project: str, rows: list[dict]) -> None:
 def test_waiting_before_any_run(tmp_path):
     frame = _frame(tmp_path, str(tmp_path / "proj"))
     assert "waiting for a headless run to start here" in frame
-    assert "█▀▄▀█ █ █▀▀ █▀█ █▀█" in frame and "watch · read-only" in frame
+    assert "88,dPYba,,adPYba," in frame and "d8 · 8b" in frame and "q quit" in frame
 
 
 def test_finished_run_shows_steps_and_result(tmp_path):
@@ -66,4 +66,31 @@ def test_dead_pid_without_run_end_is_gone(tmp_path):
 
 def test_small_terminal_drops_the_wordmark(tmp_path):
     frame = _frame(tmp_path, str(tmp_path / "proj"), width=40, height=10)
-    assert "█▀▄▀█" not in frame and "waiting for a headless run" in frame
+    assert "dPYba" not in frame and "q quit" in frame and "waiting for a headless run" in frame
+
+
+def test_quits_on_plain_and_kitty_encoded_keys(tmp_path):
+    import pty
+    import select
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": SRC}
+    for key in (b"q", b"\x1b[113u", b"\x1b", b"\x1b[99;5u"):  # plain, Kitty q, esc, Kitty ctrl-c
+        master, slave = pty.openpty()
+        proc = subprocess.Popen([sys.executable, "-m", "micro_cc.watch_", str(tmp_path / "proj")], env=env,
+                                stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        seen, deadline = b"", time.time() + 10
+        while b"\x1b[?1049h" not in seen and time.time() < deadline:  # wait until the viewer is up
+            if select.select([master], [], [], 0.2)[0]:
+                seen += os.read(master, 65536)
+        os.write(master, key)
+        try:
+            while proc.poll() is None and time.time() < deadline + 10:  # keep reading: a full pty blocks its writes
+                if select.select([master], [], [], 0.1)[0]:
+                    try:
+                        os.read(master, 65536)
+                    except OSError:
+                        break
+            assert proc.wait(timeout=5) == 0, key
+        finally:
+            proc.kill()
+            os.close(master)
