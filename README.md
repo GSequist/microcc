@@ -38,6 +38,12 @@ Each folder keeps its own conversation. Plain `microcc` in a new folder offers y
 
 Type `/login` on first run, `/` for commands. `microcc-headless` runs a single prompt non-interactively.
 
+`microcc-watch /path/to/project` shows a running (or finished) headless run live, read-only.
+
+## Scheduled runs
+
+`micro_cc.cron` (with `pip install "micro-cc[postgres]"`) runs `microcc-headless` over queued work items from cron, on any number of machines: Postgres claims (`skip locked`), a lease kept while the headless process lives, dedup by request id, questions a run asks a person (`cron_waits`), and memory/skill proposals for review (`cron_proposals`). `runner.decide()` maps the headless JSON result (`outcome`, `reason`) to the next step: resume after a kill or crash, back off on provider errors, wait on a question. Your project supplies fetching, write-back and notifying; [examples/cron_tickets.py](examples/cron_tickets.py) is the starting point.
+
 ## License
 
 MIT. Third-party attributions in [THIRD_PARTY_NOTICES.md](https://github.com/GSequist/microcc/blob/main/THIRD_PARTY_NOTICES.md).

@@ -220,7 +220,10 @@ def catalog() -> dict:
 
 def discover(project_dir: str = "") -> str:
     lines = ["# Tools you can add (use search_tools(action=\"add\", names=\"...\"), then call via use_tool_)", ""]
+    disallowed = {t.strip() for t in os.environ.get("MICROCC_DISALLOWED_TOOLS", "").split(",") if t.strip()}
     for name, data in catalog().items():
+        if name in disallowed:  # headless --disallowed-tools: not offered here either
+            continue
         desc = _summary(data["schema"].get("description", ""))
         lines.append(f"- {name} — {desc}")
     broken = [f"- {Path(p).name}: {err}" for p, (_, _, err) in _user_files.items() if err]

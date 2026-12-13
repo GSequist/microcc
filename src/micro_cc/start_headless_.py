@@ -267,13 +267,14 @@ def _end_wake(orchestrator: bool, project_dir: str, wake_buf: list) -> None:
 async def run_headless(
     project_dir, prompt, model=DEFAULT_MODEL, max_loops=None, verbose=False,
     *, kill_state: dict | None = None, registered: bool = False, wait_timeout: float = WAIT_TIMEOUT_S,
-    no_subagents: bool = False, stream: bool = False,
+    no_subagents: bool = False, stream: bool = False, run_id: str | None = None,
 ):
     """Run prompt to completion (prompt None = resume the unanswered tail); a top-level run then stays up for
     subagent checkpoints, watch events and mail. Every step is logged to headless_events.jsonl."""
-    run_id = f"{int(time.time())}-{os.getpid()}"
+    run_id = run_id or f"{int(time.time())}-{os.getpid()}"  # a caller's id (--run-id) ties events to its own record
     started = time.monotonic()
-    result = {"status": "FAILED", "summary": "micro-cc crashed (traceback in headless_events.jsonl)", "body": ""}
+    result = {"status": "FAILED", "summary": "micro-cc crashed (traceback in headless_events.jsonl)", "body": "",
+              "outcome": "failed", "reason": "crashed", "decided_by": "harness"}
     try:
         result = await _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered,
                                      wait_timeout, no_subagents, run_id, stream)
@@ -300,12 +301,13 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     if not registered and caller_project_dir and caller_project_dir != project_dir:
         refusal = _register(caller_project_dir, project_dir)
         if refusal:  # refused before the project dir exists
-            return {"status": "FAILED", "summary": refusal, "body": ""}
+            return {"status": "FAILED", "summary": refusal, "body": "", **_why("stopped", "refused")}
     os.makedirs(project_dir, exist_ok=True)
     holder = claim_writer(project_dir)
     if holder is not None:  # a TUI or another headless run owns this history
         who = f"micro-cc pid {holder}" if holder > 0 else "another micro-cc (another machine, or pid unknown)"
-        return {"status": "FAILED", "summary": f"{project_dir} is busy: {who} is writing its history", "body": ""}
+        return {"status": "FAILED", "summary": f"{project_dir} is busy: {who} is writing its history", "body": "",
+                **_why("stopped", "busy")}
     events = _get_storage_dir(project_dir) / "headless_events.jsonl"
     if events.exists() and events.stat().st_size > EVENTS_MAX_BYTES:
         events.replace(events.with_name("headless_events.jsonl.1"))
@@ -316,10 +318,12 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
                                      "interrupted": interrupted_run(msgs), "prompt": prompt or ""}, stream)
     if prompt is None:  # --resume: continue the run the transcript left unanswered
         if not interrupted_run(msgs):
-            return {"status": "DONE", "summary": "nothing to resume: the last run finished", "body": ""}
+            return {"status": "DONE", "summary": "nothing to resume: the last run finished", "body": "",
+                    **_why("done", "nothing_to_resume")}
         attempt = note_resume(project_dir, window_base(msgs) + len(msgs))
         if attempt > MAX_RESUMES:
-            return {"status": "FAILED", "summary": f"resumed {MAX_RESUMES} times without progress; send a new prompt instead", "body": ""}
+            return {"status": "FAILED", "summary": f"resumed {MAX_RESUMES} times without progress; send a new prompt instead",
+                    "body": "", **_why("failed", "resume_limit")}
     _fold_mail(msgs, project_dir)  # pick up anything sent before this run started
     final_content = None
     error_msg = None
@@ -435,7 +439,7 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
             summary = _finalize_killed(msgs, kill_state["signal"], in_flight)
         store_msgs(project_dir, msgs)
         await _stop_background_work()
-        return {"status": "FAILED", "summary": summary, "body": ""}
+        return {"status": "FAILED", "summary": summary, "body": "", **_why("stopped", "killed")}
 
     for w in monitor_watch_.list_watches():
         await monitor_watch_.stop_watch(w["watch_id"])  # persistent ones would block the drain below
@@ -457,30 +461,38 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
         summary = f"gave up after {wait_timeout:.0f}s with no wakeup, waiting on {', '.join(cut)}"
         msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {summary}"})
         store_msgs(project_dir, msgs)
-        return {"status": "FAILED", "summary": summary, "body": ""}
+        return {"status": "FAILED", "summary": summary, "body": "", **_why("stopped", "wait_timeout")}
 
     if loop_limit_hit:
         summary = f"max loops ({max_loops}) reached, {WRAP_UP_LOOPS} wrap-up round(s) exhausted"
         msgs.append({"role": "assistant", "content": f"STATUS: PAUSED — {summary}"})
         store_msgs(project_dir, msgs)
-        return {"status": "PAUSED", "summary": summary, "body": ""}
+        return {"status": "PAUSED", "summary": summary, "body": "", **_why("stopped", "loop_limit")}
 
     if paused_question is not None:
         summary = _summarize_question(paused_question)
         msgs.append({"role": "assistant", "content": f"STATUS: PAUSED — {summary}"})
         store_msgs(project_dir, msgs)
-        return {"status": "PAUSED", "summary": summary, "body": json.dumps(paused_question)}
+        return {"status": "PAUSED", "summary": summary, "body": json.dumps(paused_question),
+                **_why("needs_input", "question"), "question": paused_question["input"]}
 
     if error_msg:
         msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {error_msg}"})
         store_msgs(project_dir, msgs)
-        return {"status": "FAILED", "summary": error_msg, "body": ""}
+        return {"status": "FAILED", "summary": error_msg, "body": "", **_why("failed", "model_error")}
 
     if isinstance(final_content, str) and final_content.strip():
         status, summary, body = status_marker.parse(final_content)
-        return {"status": status, "summary": summary, "body": body}
+        outcome = {"DONE": "done", "NEEDS_INPUT": "needs_input", "FAILED": "failed"}.get(status, "unknown")
+        return {"status": status, "summary": summary, "body": body,
+                **_why(outcome, "model_reported" if outcome != "unknown" else "no_status_line", "model")}
 
-    return {"status": "FAILED", "summary": "no final response", "body": ""}
+    return {"status": "FAILED", "summary": "no final response", "body": "", **_why("failed", "no_final_response")}
+
+
+def _why(outcome: str, reason: str, decided_by: str = "harness") -> dict[str, str]:
+    """The typed half of a run result: what happened, why, and whether the harness or the model decided it."""
+    return {"outcome": outcome, "reason": reason, "decided_by": decided_by}
 
 
 def print_result(result):
@@ -621,7 +633,8 @@ def _send_verdict(fd: int, line: str) -> None:
             pass
 
 
-async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, wait_timeout, no_subagents=False, stream=False):
+async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, wait_timeout, no_subagents=False, stream=False,
+                   run_id=None):
     """Run headless with CLI signal handling (graceful on first, exit on second)."""
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
@@ -640,7 +653,7 @@ async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, w
         return await run_headless(
             project_dir, prompt, model=model, max_loops=max_loops, verbose=verbose,
             kill_state=kill_state, registered=registered, wait_timeout=wait_timeout, no_subagents=no_subagents,
-            stream=stream,
+            stream=stream, run_id=run_id,
         )
     finally:
         if os.path.isdir(project_dir):  # a refused run created nothing; don't make its storage dir here
@@ -687,10 +700,23 @@ def start_headless_():
                          help="Stream tool calls/results to stderr as they happen")
     parser.add_argument("--no-subagents", action="store_true",
                          help="Single pass: refuse any microcc-headless spawn from this run (watches still work).")
+    parser.add_argument("--skills", default=None,
+                         help="Comma-separated skill names: only these are listed and readable (subagents inherit it). "
+                         "Omit for every installed skill.")
+    parser.add_argument("--disallowed-tools", default=None,
+                         help="Comma-separated tool names never offered and refused if called (subagents inherit it), "
+                         "e.g. memory_,search_history_. To stop subagent spawns use --no-subagents.")
+    parser.add_argument("--run-id", default=None,
+                         help="Caller's id for this run (a cron run row): stamped on every event and on the result.")
     parser.add_argument("--foreground", action="store_true",
                          help="Subagent spawns only: run in this process and block until done "
                          "instead of detaching (the old `&`-less behavior).")
     args = parser.parse_args()
+    # Env, not globals: the loop reads these per turn, and bash_-spawned subagents inherit the same limits.
+    if args.skills is not None:
+        os.environ["MICROCC_SKILLS"] = args.skills
+    if args.disallowed_tools is not None:
+        os.environ["MICROCC_DISALLOWED_TOOLS"] = args.disallowed_tools
 
     # Child of a detached spawn: take the verdict fd out of the environment so
     # this run's own bash_ children never inherit it.
@@ -734,16 +760,19 @@ def start_headless_():
     try:
         result = asyncio.run(_run_cli(
             project_dir, prompt, model, args.max_loops, args.verbose, registered, wait_timeout, args.no_subagents,
-            stream=args.output_format == "stream-json",
+            stream=args.output_format == "stream-json", run_id=args.run_id,
         ))
     except Exception as e:  # a harness bug: leave its traceback where the run's other events are
         import traceback
         _log_event(project_dir, "crash", {"type": "crash", "error": f"{type(e).__name__}: {e}",
                                           "traceback": traceback.format_exc()})
+        if args.output_format in ("json", "stream-json"):  # a caller parsing stdout still gets one result line
+            print(json.dumps({"status": "FAILED", "summary": f"micro-cc crashed: {type(e).__name__}: {e}", "body": "",
+                              **_why("failed", "crashed"), "run_id": args.run_id, "project_dir": project_dir}))
         raise
 
     if args.output_format in ("json", "stream-json"):
-        print(json.dumps({**result, "project_dir": project_dir}))
+        print(json.dumps({**result, "run_id": args.run_id, "project_dir": project_dir}))
     else:
         print_result(result)
 

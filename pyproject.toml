@@ -66,6 +66,7 @@ Issues = "https://github.com/GSequist/microcc/issues"
 # headless stays direct — it's a one-shot run, not a long-lived UI to supervise.
 microcc = "micro_cc.self_heal_:main"
 microcc-headless = "micro_cc.start_headless_:start_headless_"
+microcc-watch = "micro_cc.watch_:watch_"
 
 [tool.setuptools.packages.find]
 where = ["src"]

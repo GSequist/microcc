@@ -3,6 +3,7 @@
 Later tiers override earlier ones on name collision. Name and description go in the system prompt; the body loads on demand.
 """
 
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -82,17 +83,18 @@ def _scan_skills_dir(skills_dir: Path) -> dict:
 def _load_skills(project_dir: str = "") -> dict:
     """Merge built-in, global, then project-local skills (later wins); cached per project_dir."""
     cache_key = project_dir or ""
-    if cache_key in _skills_cache_by_dir:
-        return _skills_cache_by_dir[cache_key]
-
-    skills = _scan_skills_dir(SKILLS_DIR)
-    skills.update(_scan_skills_dir(GLOBAL_SKILLS_DIR))
-
-    if project_dir:
-        skills.update(_scan_skills_dir(Path(project_dir) / "skills"))
-
-    _skills_cache_by_dir[cache_key] = skills
-    return skills
+    if cache_key not in _skills_cache_by_dir:
+        skills = _scan_skills_dir(SKILLS_DIR)
+        skills.update(_scan_skills_dir(GLOBAL_SKILLS_DIR))
+        if project_dir:
+            skills.update(_scan_skills_dir(Path(project_dir) / "skills"))
+        _skills_cache_by_dir[cache_key] = skills
+    skills = _skills_cache_by_dir[cache_key]
+    # MICROCC_SKILLS (headless --skills, inherited by subagents): only these skills exist for the run, by name or folder.
+    allow = {s.strip() for s in os.environ.get("MICROCC_SKILLS", "").split(",") if s.strip()}
+    if not allow:
+        return skills
+    return {k: v for k, v in skills.items() if k in allow or Path(v["path"]).name in allow}
 
 
 def get_available_skills(project_dir: str = "") -> list[dict]:

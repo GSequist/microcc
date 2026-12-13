@@ -197,6 +197,9 @@ async def claude_loop(
         ask_user_question_tool_,
         monitor_,
     ]
+    # MICROCC_DISALLOWED_TOOLS (headless --disallowed-tools, inherited by subagents): never offered, refused if called.
+    disallowed = {t.strip() for t in os.environ.get("MICROCC_DISALLOWED_TOOLS", "").split(",") if t.strip()}
+    default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ not in disallowed]
     tool_schemas = []
     for tool in default_tools:
         tool_schemas.append(function_to_schema(tool))
@@ -440,6 +443,9 @@ async def claude_loop(
                     reason = check_wrapper_shape(tb)
                     if reason:
                         c["error"] = f"Error: {reason}"
+                        continue
+                    if inner in disallowed:
+                        c["error"] = f"Error: tool '{inner}' is disabled for this run. Do the work without it."
                         continue
 
                     # Register on demand: a fresh process starts with empty mcp_routing. Deferred tools are taken
