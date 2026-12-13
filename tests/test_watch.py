@@ -34,7 +34,7 @@ def _write_events(home: Path, project: str, rows: list[dict]) -> None:
 def test_waiting_before_any_run(tmp_path):
     frame = _frame(tmp_path, str(tmp_path / "proj"))
     assert "waiting for a headless run to start here" in frame
-    assert "88,dPYba,,adPYba," in frame and "d8 · 8b" in frame and "q quit" in frame
+    assert "8b,dYb,dYb," in frame and "d8 · 8b" in frame and "q quit" in frame
 
 
 def test_finished_run_shows_steps_and_result(tmp_path):
@@ -43,8 +43,8 @@ def test_finished_run_shows_steps_and_result(tmp_path):
         {"type": "run_start", "model": "m1", "resume": False, "prompt": "reconcile november"},
         {"type": "tool_call", "name": "read_", "input": {"file_path": "data/invoices.csv"}, "id": "a"},
         {"type": "tool_result", "name": "read_", "output": "145 rows", "id": "a"},
-        {"type": "tool_call", "name": "bash_", "input": {"command": "python check.py"}, "id": "b"},
-        {"type": "tool_result", "name": "bash_", "output": "Error: no such file", "id": "b"},
+        {"type": "tool_call", "name": "bash_", "input": {"command": "cd /work/proj && python check.py"}, "id": "b"},
+        {"type": "tool_result", "name": "bash_", "output": "[Exit code: 1] STDERR: Traceback", "id": "b"},
         {"type": "turn_boundary"},
         {"type": "run_end", "status": "DONE", "summary": "3 duplicates found", "body": "- **one**\n- `two`"},
     ])
@@ -66,7 +66,7 @@ def test_dead_pid_without_run_end_is_gone(tmp_path):
 
 def test_small_terminal_drops_the_wordmark(tmp_path):
     frame = _frame(tmp_path, str(tmp_path / "proj"), width=40, height=10)
-    assert "dPYba" not in frame and "q quit" in frame and "waiting for a headless run" in frame
+    assert "dYb" not in frame and "q quit" in frame and "waiting for a headless run" in frame
 
 
 def test_quits_on_plain_and_kitty_encoded_keys(tmp_path):

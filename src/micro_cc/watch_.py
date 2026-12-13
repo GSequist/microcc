@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from micro_cc.tui_native import cells_
+from micro_cc.tui_native import alt_screen_
 from micro_cc.tui_native.alt_screen_ import BEGIN_SYNCHRONIZED_OUTPUT, END_SYNCHRONIZED_OUTPUT
 from micro_cc.utils import banner_, theme_store_
 from micro_cc.utils.msg_store_ import _storage_path
@@ -56,7 +57,6 @@ class Child(TypedDict):
 
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-BAR_EIGHTHS = "▏▎▍▌▋▊▉█"
 BAR_CELLS = 10
 STARTED_RE = re.compile(r"STARTED — (\S+) running detached as pid \d+ \(log: (.+?)/headless\.log\)")
 TICK_S = 0.1
@@ -99,15 +99,17 @@ def _fold(run: Run | None, row: dict) -> Run | None:
         args = row.get("input") or {}
         first = args.get("command") or args.get("file_path") or args.get("path") or args.get("query") \
             or next((v for v in args.values() if isinstance(v, str)), "") if isinstance(args, dict) else str(args)
+        args_line = re.sub(r"^cd\s+\S+\s*(&&|;)\s*", "", " ".join(str(first).split()))  # the project dir is implied
         run["steps"].append(Step(id=str(row.get("id", "")), name=str(row.get("name", "?")),
-                                 args=" ".join(str(first).split()), start=ts, end=None, output="", error=False))
+                                 args=args_line, start=ts, end=None, output="", error=False))
     elif kind == "tool_result":
         output = str(row.get("output", ""))
         for step in reversed(run["steps"]):
             if step["id"] == row.get("id") and step["end"] is None:
                 step["end"] = ts
                 step["output"] = " ".join(output.split())
-                step["error"] = output.startswith(("Error", "Blocked", "x FAILED", "x REFUSED"))
+                step["error"] = output.startswith(("Error", "Blocked", "x FAILED", "x REFUSED")) \
+                    or re.match(r"\[Exit code: -?[1-9]", output) is not None
                 break
         hit = STARTED_RE.search(output)
         if hit:
@@ -166,23 +168,20 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     frame = cells_.style(fg=theme_store_.get("table_border"))
     spin = SPINNER[int(now / TICK_S) % len(SPINNER)]
 
-    grid.fill((0, 0, grid.width, grid.height), cells_.style(bg=theme_store_.get("bg")))
-    inner = grid.box((0, 0, grid.width, grid.height), frame, title=title,
-                     title_sid=cells_.style(fg=accent, bold=True))
-    x, y, w, h = inner
-    x, w = x + 1, w - 2  # one column of air inside the frame
-
-    mark = banner_.small()  # the splash wordmark in three rows, colored as the splash: letters hue, punctuation dim
+    # No cell backgrounds: the terminal's default colors are set to the theme on entry, as the TUI does.
+    x, y, w, h = 1, 0, grid.width - 2, grid.height
     keys = "q quit · ↑↓ scroll · f follow"
-    if w >= max(len(r) for r in mark) and h >= 16:
+    mark = banner_.SMALL  # letters in the hue, punctuation dim, the · bold: as the splash colors them
+    if w >= max(len(r) for r in mark) and h >= 14:
         letter, dot = cells_.style(fg=hue), cells_.style(fg=hue, bold=True)
         for i, row in enumerate(mark):
             for col, ch in enumerate(row):
                 if ch != " ":
                     grid.put(x + col, y + i, ch, dot if ch == "·" else (letter if ch.isalnum() else dim))
-        y += len(mark)
-        h -= len(mark)
-        grid.put(x, y, banner_.TAGLINE[:max(0, w - len(keys) - 2)], cells_.style(fg=dim_c, italic=True))
+        y, h = y + len(mark), h - len(mark)
+    at = grid.put(x, y, "─ ", frame)
+    at = grid.put(at, y, title, cells_.style(fg=accent, bold=True))
+    grid.put(at + 1, y, "─" * max(0, x + w - at - len(keys) - 3), frame)
     grid.put(x + w - len(keys), y, keys, cells_.style(fg=accent))
     y, h = y + 2, h - 2
 
@@ -244,19 +243,16 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
         at = grid.put(at + 1, yy, step["name"], bold)
         dur = (step["end"] or now) - step["start"]
         eighths = max(1, int(dur / longest * BAR_CELLS * 8))
-        bar = "█" * (eighths // 8) + (BAR_EIGHTHS[eighths % 8 - 1] if eighths % 8 else "")
+        bar = "━" * max(1, round(eighths / 8))
         right = f"{dur:5.1f}s "
         tail = len(right) + BAR_CELLS
         grid.put(at + 1, yy, step["args"][:max(0, x + w - tail - at - 2)], dim)
         grid.put(x + w - tail, yy, right, dim)
         grid.put(x + w - BAR_CELLS, yy, bar, cells_.style(fg=accent if step["end"] is None else dim_c))
 
-    hint = "q quit"
     base = y + h - len(bottom)
     for i, (text, sid) in enumerate(bottom):
-        room = w - len(hint) - 2 if i == len(bottom) - 1 else w  # the last row shares its line with the hint
-        grid.put(x, base + i, text[:max(0, room)], sid)
-    grid.put(x + w - len(hint), y + h - 1, hint, dim)
+        grid.put(x, base + i, text[:w], sid)
     return top
 
 
@@ -310,7 +306,7 @@ def watch_() -> None:
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     out = sys.stdout
-    out.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+    out.write(alt_screen_._enter() + "\x1b[?25l")  # alt screen with the theme's bg/fg as the terminal default
     tty.setcbreak(fd)
     prev: cells_.Grid | None = None
     try:
@@ -351,7 +347,7 @@ def watch_() -> None:
         pass
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        out.write("\x1b[?25h\x1b[?1049l")
+        out.write("\x1b[?25h" + alt_screen_._exit())
         out.flush()
 
 

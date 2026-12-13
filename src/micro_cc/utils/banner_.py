@@ -36,10 +36,12 @@ def wordmark() -> list[str]:
 TAGLINE = "Knowledge work is, by extension, a coding problem."
 
 
-def small() -> list[str]:
-    """The splash wordmark in three rows (top stroke, the row with the ·, the base): same letters, less height."""
-    art = wordmark()
-    return [art[3], art[5], art[7]]
+# The splash wordmark drawn small in the same strokes (8b, dP, Ybd8), for narrow surfaces such as microcc-watch.
+SMALL = (
+    "8b,dYb,dYb, \"\" ,adPb, 8b,dP ,adPb,   ,adPb, ,adPb,",
+    "88  88  88  88 8b     88'   8b  d8 · 8b     8b",
+    "88  88  88  88 `Ybd8' 88    `YbdP'   `Ybd8' `Ybd8'",
+)
 
 def banner() -> tuple[str, str]:
     """Return (splash_markup, chosen_hue); hue for matching wordmark color."""
