@@ -26,6 +26,13 @@ def _banner_template(c: str, dim: str) -> str:
 """
 
 
+# Two-row wordmark for small surfaces (microcc-watch); the dot is drawn in the dim color.
+TINY = (
+    "█▀▄▀█ █ █▀▀ █▀█ █▀█   █▀▀ █▀▀",
+    "█ ▀ █ █ █▄▄ █▀▄ █▄█ · █▄▄ █▄▄",
+)
+
+
 def banner() -> tuple[str, str]:
     """Return (splash_markup, chosen_hue); hue for matching wordmark color."""
     c = banner_color()

@@ -15,7 +15,7 @@ from typing import TypedDict
 
 from micro_cc.tui_native import cells_
 from micro_cc.tui_native.alt_screen_ import BEGIN_SYNCHRONIZED_OUTPUT, END_SYNCHRONIZED_OUTPUT
-from micro_cc.utils import theme_store_
+from micro_cc.utils import banner_, theme_store_
 from micro_cc.utils.msg_store_ import _storage_path
 
 
@@ -155,7 +155,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child], phase: str,
-          scroll: int, follow: bool, now: float) -> int:
+          scroll: int, follow: bool, now: float, hue: str) -> int:
     """Paint one frame; returns the scroll offset actually used (clamped)."""
     fg, dim_c = theme_store_.get("fg"), theme_store_.get("banner_dim")
     accent = theme_store_.get("accent")
@@ -167,10 +167,22 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     spin = SPINNER[int(now / TICK_S) % len(SPINNER)]
 
     grid.fill((0, 0, grid.width, grid.height), cells_.style(bg=theme_store_.get("bg")))
-    inner = grid.box((0, 0, grid.width, grid.height), frame, title=f"microcc · {title}",
+    inner = grid.box((0, 0, grid.width, grid.height), frame, title=title,
                      title_sid=cells_.style(fg=accent, bold=True))
     x, y, w, h = inner
     x, w = x + 1, w - 2  # one column of air inside the frame
+
+    if w >= len(banner_.TINY[0]) + 20 and h >= 12:  # the wordmark only where it leaves room for the run
+        mark = cells_.style(fg=hue, bold=True)
+        for i, row in enumerate(banner_.TINY):
+            at = x
+            for part in row.split("·"):
+                at = grid.put(at, y + i, part, mark)
+                if at < x + len(row):
+                    at = grid.put(at, y + i, "·", dim)
+        label = "watch · read-only"
+        grid.put(x + w - len(label), y + 1, label, dim)
+        y, h = y + 3, h - 3
 
     if run is None:
         grid.put(x, y + 1, f"{spin} waiting for a headless run to start here", dim)
@@ -204,7 +216,7 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     if run["status"] is not None:
         bottom.append(("─" * w, frame))
         bottom.append((f"{run['status']} — {run['summary']}", cells_.style(fg=color, bold=True)))
-        for line in run["body"].splitlines()[:6]:
+        for line in [l for l in run["body"].replace("**", "").replace("`", "").splitlines() if l.strip()][:6]:
             bottom.append((f"  {line}", plain))
     bottom.append((phase, dim))
 
@@ -213,6 +225,7 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     longest = max([((s["end"] or now) - s["start"]) for s in steps] or [1.0]) or 1.0
     total = len(steps) * 2  # a step takes two rows: the call, then its result
     top = max(0, total - rows_for_steps) if follow else max(0, min(scroll, total - rows_for_steps))
+    top += top % 2  # start on a call row, never on the result line under it
     lines: list[tuple[str, int, int, Step | None]] = []  # (text, style, indent, step for the bar)
     for i, s in enumerate(steps):
         running = s["end"] is None
@@ -260,6 +273,7 @@ def watch_() -> None:
     run: Run | None = None
     offset = 0
     scroll, follow = 0, True
+    hue = banner_.banner_color()  # one per viewer, as the TUI picks one per start
 
     def refresh() -> tuple[list[Child], str]:
         nonlocal run, offset
@@ -285,7 +299,7 @@ def watch_() -> None:
         size = shutil.get_terminal_size(fallback=(100, 30))
         children, phase = refresh()
         grid = cells_.Grid(args.width or size.columns, args.height or size.lines)
-        _draw(grid, title, run, children, phase, 0, True, time.time())
+        _draw(grid, title, run, children, phase, 0, True, time.time(), hue)
         sys.stdout.write("\n".join(grid.to_lines()) + cells_.RESET + "\n")
         return
 
@@ -304,7 +318,7 @@ def watch_() -> None:
             if cells_.reset_styles_if_full():
                 prev = None
             grid = cells_.Grid(max(20, size.columns), max(8, size.lines))
-            scroll = _draw(grid, title, run, children, phase, scroll, follow, time.time())
+            scroll = _draw(grid, title, run, children, phase, scroll, follow, time.time(), hue)
             out.write(BEGIN_SYNCHRONIZED_OUTPUT + cells_.diff(prev, grid) + END_SYNCHRONIZED_OUTPUT)
             out.flush()
             prev = grid
