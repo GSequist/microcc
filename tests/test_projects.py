@@ -209,13 +209,14 @@ def test_browse_wsl_profile():
     import subprocess
     win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], cwd="/mnt/c", capture_output=True, text=True, timeout=15).stdout.strip()
     base = tempfile.mkdtemp(dir=REPO, prefix=".test_projects_")
-    home, fresh = os.path.join(base, "home"), os.path.join(base, "fresh")
+    home, proj = os.path.join(base, "home"), os.path.join(base, "proj")
     os.makedirs(home)
-    os.makedirs(fresh)
+    _make_project(home, proj, time.time())
     old_home = os.environ.get("HOME")
     os.environ["HOME"] = home
-    try:  # rows with no history: Start here, Browse
-        _, screen = _pick("2\nq\n\n", fresh)
+    try:  # at home the picker always shows: rows are proj, Browse; q backs out, Enter continues proj
+        got, screen = _pick("2\nq\n\n", home)
+        _check(got, proj, "browse under WSL: q returns to the picker")
         if not win or "%" in win or win not in screen:
             _fail(f"browse under WSL should open at the Windows profile {win!r}, not HOME:\n{screen}")
     finally:
