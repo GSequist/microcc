@@ -41,6 +41,8 @@ _background_procs: dict[int, dict] = {}
 # Persistent pipe drains for survivors, keyed by pgid; cancelled once the group exits.
 _output_drain_tasks: dict[int, tuple] = {}
 
+PROMOTE_AFTER_S = 30  # a command with no explicit timeout still running after this moves to the background
+
 # Cached aliases/functions from an interactive shell, sourced into bash_ commands.
 _snapshot_path: str | None = None
 _snapshot_attempted = False
@@ -197,18 +199,17 @@ async def _track_survivors(pgid: int, command: str, cwd: str, project_dir: str) 
             display_cmd = command.strip().splitlines()[-1][:160]
         else:
             display_cmd = cmd[-160:] or command.strip().splitlines()[-1][:160]
-        _background_procs[pid] = {
-            "command": display_cmd,
-            "cwd": cwd,
-            "started_at": time.time(),
-            "pgid": pgid,
-            "output_path": str(out_path),
-            "notified": False,
-            "last_output_size": 0,
-            "last_growth_at": time.time(),
-            "stall_notified": False,
-        }
+        _register_background(pid, pgid, display_cmd, cwd, out_path, notified=False)
     return out_path if found else None
+
+
+def _register_background(pid: int, pgid: int, command: str, cwd: str, out_path: Path, notified: bool) -> None:
+    """Track a background job; notified=True when the tool result already told the model about it."""
+    now = time.time()
+    _background_procs[pid] = {
+        "command": command, "cwd": cwd, "started_at": now, "pgid": pgid, "output_path": str(out_path),
+        "notified": notified, "last_output_size": 0, "last_growth_at": now, "stall_notified": False,
+    }
 
 
 # One-shot "pid finished" notices, drained by format_background_status.
@@ -248,6 +249,10 @@ def _check_stall(pid: int, info: dict) -> None:
 def list_background_processes() -> list[dict]:
     """Prune exited processes and return survivors for the UI pill."""
     for pid in list(_background_procs):
+        try:
+            os.waitpid(pid, os.WNOHANG)  # reaps a job bash_ started itself; a `cmd &` grandchild isn't ours
+        except ChildProcessError:
+            pass
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -443,20 +448,22 @@ async def bash_(
     *,
     project_dir: str,
     path: str = None,
-    timeout: int = 120,
+    timeout: int = None,
+    run_in_background: bool = False,
 ) -> str:
     """Execute a bash command.
 
-    To run a job in the background (one that may outlast `timeout`, or a server that never exits), end it
-    with `&`: the call returns at once without its output, and a notice arrives in a later turn when it
-    finishes or looks stuck; don't poll with sleep, `monitor_` checks or stops it. Never add `&` to
-    `microcc-headless`: it detaches itself, and its STARTED/REFUSED line must come back in this call.
+    A command still running after 30s moves to the background on its own: this call returns its PID, log
+    path and output so far, and a notice arrives in a later turn when it finishes or looks stuck. Use
+    run_in_background=True to start one there at once (a server, a job you know is long). Don't add `&`
+    or poll with sleep; `monitor_` checks or stops a job. microcc-headless detaches itself: run it plain.
 
     Args:
         command: The bash command to execute
         description: What this does, in plain words for a non-technical user who may have to approve it (5-12 words, e.g. "Convert the report to PDF")
         path: Working directory (default: last cwd for this project, initially project_dir); relative paths resolve to project_dir
-        timeout: Max seconds before the process is killed (default 120)
+        timeout: Kill the command after this many seconds instead of moving it to the background
+        run_in_background: Start it in the background and return its PID at once
     """
     if platform.system() == "Windows":
         return _WINDOWS_MSG
@@ -493,13 +500,24 @@ async def bash_(
     if os.path.isfile(project_env_path):
         script_lines.append(f"set -a; source {shlex.quote(project_env_path)} 2>/dev/null || true; set +a")
     script_lines.append(command)
-    script_lines.append("__mcc_ec=$?")
-    script_lines.append(f"pwd -P > {shlex.quote(cwd_file)}")
-    script_lines.append("exit $__mcc_ec")
+    if not run_in_background:  # a background job finishing later must not move the session's cwd
+        script_lines.append("__mcc_ec=$?")
+        script_lines.append(f"pwd -P > {shlex.quote(cwd_file)}")
+        script_lines.append("exit $__mcc_ec")
     image_mtimes_before = _snapshot_image_mtimes(cwd)
     full_command = "\n".join(script_lines)
 
+    env = {**_bash_env(), "TERM": "dumb", "MICROCC_CALLER_PROJECT_DIR": project_dir}
+    note = "A notice arrives in a later turn when it finishes; monitor_ checks it, bash_(\"kill {pid}\") stops it."
     try:
+        if run_in_background:
+            out_path = _bgproc_output_dir(project_dir) / f"bg-{time.time_ns()}.log"
+            with open(out_path, "ab") as log:  # the job writes straight to its log: no pipes to drain
+                proc = subprocess.Popen([_SHELL, "-c", full_command], cwd=cwd, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True)
+            return f"Started in the background as PID {proc.pid} (log: {out_path}). " + note.format(pid=proc.pid)
+
         # Popen, not asyncio: a `cmd &` child holding the pipes would stall asyncio's wait().
         proc = subprocess.Popen(
             [_SHELL, "-c", full_command],
@@ -507,8 +525,8 @@ async def bash_(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            # Lets microcc-headless children self-register with this caller's subagent tracker.
-            env={**_bash_env(), "TERM": "dumb", "MICROCC_CALLER_PROJECT_DIR": project_dir},
+            # MICROCC_CALLER_PROJECT_DIR lets microcc-headless children self-register with this caller's tracker.
+            env=env,
             # New session: no controlling tty; proc.pid doubles as the pgid for _kill_tree.
             start_new_session=True,
         )
@@ -518,14 +536,30 @@ async def bash_(
         stdout_task = asyncio.ensure_future(_drain_loop(proc.stdout, stdout_chunks))
         stderr_task = asyncio.ensure_future(_drain_loop(proc.stderr, stderr_chunks))
 
-        loop = asyncio.get_running_loop()
+        # Polled, not run_in_executor(proc.wait): a promoted job that never exits would hold a pool thread forever.
+        deadline = time.monotonic() + (timeout or PROMOTE_AFTER_S)
         try:
-            await asyncio.wait_for(loop.run_in_executor(None, proc.wait), timeout=timeout)
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise asyncio.TimeoutError
+                await asyncio.sleep(0.05)
         except asyncio.TimeoutError:
-            _kill_tree(proc)
             await _cancel(stdout_task)
             await _cancel(stderr_task)
-            return f"[Command timed out after {timeout}s]"
+            if timeout:  # an explicit limit means kill
+                _kill_tree(proc)
+                return f"[Command timed out after {timeout}s]"
+            # Promote: output so far goes to the log, the live pipes keep draining into it.
+            out_path = _bgproc_output_dir(project_dir) / f"{proc.pid}.log"
+            so_far = (b"".join(stdout_chunks) + b"".join(stderr_chunks)).decode("utf-8", errors="replace")
+            out_path.write_text(so_far)
+            _output_drain_tasks[proc.pid] = tuple(asyncio.ensure_future(_drain_to_file(pipe, out_path))
+                                                  for pipe in (proc.stdout, proc.stderr))
+            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True)
+            tail = so_far.strip()[-1500:]
+            return (f"Still running after {PROMOTE_AFTER_S}s, so it moved to the background as PID {proc.pid} "
+                    f"(log: {out_path}). " + note.format(pid=proc.pid)
+                    + (f"\nOutput so far:\n{tail}" if tail else ""))
         except asyncio.CancelledError:
             _kill_tree(proc)
             await _cancel(stdout_task)

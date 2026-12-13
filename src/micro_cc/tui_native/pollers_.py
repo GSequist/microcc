@@ -147,9 +147,15 @@ async def subagent_poll_loop(app) -> None:
         await poll_subagents_tick(app)
 
 async def bgproc_poll_loop(app) -> None:
+    from micro_cc.tools.bash_tool import format_background_status
     while True:
         await asyncio.sleep(3.0)
         poll_bgprocs_tick(app)
+        # Idle: a finished or stuck job wakes Claude. Mid-turn the loop's own <process-status> reminder carries it.
+        if not app._turn_running():
+            news = format_background_status()
+            if news:
+                await app._inject_incoming_turn(f"<process-status>\n{news}\n</process-status>")
 
 async def memory_review_poll_loop(app) -> None:
     while True:
