@@ -44,20 +44,25 @@ class Run(TypedDict):
     status: str | None   # run_end status: DONE, FAILED, PAUSED, NEEDS_INPUT, UNKNOWN
     summary: str
     body: str
-    children: list[str]  # storage dirs of subagents this run started
+    children: list["Spawn"]  # subagents this run started
+
+
+class Spawn(TypedDict):
+    storage: str         # the subagent's ~/.micro-cc/projects/<name>_<hash> dir
+    at: float            # when the parent's spawn call returned
 
 
 class Child(TypedDict):
     name: str
     status: str
+    spawned_at: float
     start: float
     end: float | None
     summary: str
-    last_tool: str
+    steps: list[Step]
 
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-BAR_CELLS = 10
 STARTED_RE = re.compile(r"STARTED — (\S+) running detached as pid \d+ \(log: (.+?)/headless\.log\)")
 TICK_S = 0.1
 
@@ -113,7 +118,7 @@ def _fold(run: Run | None, row: dict) -> Run | None:
                 break
         hit = STARTED_RE.search(output)
         if hit:
-            run["children"].append(hit.group(2))
+            run["children"].append(Spawn(storage=hit.group(2), at=ts))
     elif kind == "turn_boundary":
         run["turns"] += 1
     elif kind == "question_asked":
@@ -127,17 +132,17 @@ def _fold(run: Run | None, row: dict) -> Run | None:
     return run
 
 
-def _child(storage: str) -> Child:
+def _child(spawn: Spawn) -> Child:
     """A subagent's state from its own events file: its newest run."""
     run: Run | None = None
-    for row in _read_new(Path(storage) / "headless_events.jsonl", 0)[0]:
+    for row in _read_new(Path(spawn["storage"]) / "headless_events.jsonl", 0)[0]:
         run = _fold(run, row)
-    name = Path(storage).name.rsplit("_", 1)[0]
+    name = Path(spawn["storage"]).name.rsplit("_", 1)[0]
     if run is None:
-        return Child(name=name, status="STARTING", start=time.time(), end=None, summary="", last_tool="")
-    last = run["steps"][-1] if run["steps"] else None
-    return Child(name=name, status=run["status"] or "RUNNING", start=run["start"], end=run["end"],
-                 summary=run["summary"], last_tool=f"{last['name']} {last['args']}" if last else "")
+        return Child(name=name, status="STARTING", spawned_at=spawn["at"], start=spawn["at"], end=None, summary="",
+                     steps=[])
+    return Child(name=name, status=run["status"] or "RUNNING", spawned_at=spawn["at"], start=run["start"],
+                 end=run["end"], summary=run["summary"], steps=run["steps"])
 
 
 def _clock(seconds: float) -> str:
@@ -156,14 +161,31 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
+LANE_LABEL = 16  # columns for a lane's name and status before its time axis
+
+
+def _lane(grid: cells_.Grid, x0: int, y: int, width: int, t0: float, scale: float, start: float, end: float,
+          steps: list[Step], colors: dict[str, int], styles: dict[str, int], spin: str) -> None:
+    """One swimlane: a dim line while the agent thinks, a block per tool call in that tool's color."""
+    col = lambda t: x0 + min(width - 1, max(0, int((t - t0) * scale)))
+    grid.put(col(start), y, "─" * (col(end) - col(start) + 1), styles["idle"])
+    for st in steps:
+        a, b = col(st["start"]), col(st["end"] or end)
+        sid = styles["error"] if st["error"] else (styles["live"] if st["end"] is None else colors[st["name"]])
+        grid.put(a, y, "█" * max(1, b - a + 1), sid)
+        if st["end"] is None:
+            grid.put(b + 1 if b + 1 < x0 + width else b, y, spin, styles["live"])
+
+
 def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child], phase: str,
           scroll: int, follow: bool, now: float, hue: str) -> int:
-    """Paint one frame; returns the scroll offset actually used (clamped)."""
-    fg, dim_c = theme_store_.get("fg"), theme_store_.get("banner_dim")
-    accent = theme_store_.get("accent")
+    """Paint one frame: wordmark, status, the run's timeline graph, recent calls, result; returns the scroll used."""
+    fg, dim_c, accent = theme_store_.get("fg"), theme_store_.get("banner_dim"), theme_store_.get("accent")
     status_color = {"DONE": theme_store_.get("ok"), "FAILED": theme_store_.get("error"),
                     "PAUSED": theme_store_.get("paused"), "NEEDS_INPUT": theme_store_.get("warn"),
-                    "RUNNING": theme_store_.get("running"), "STARTING": theme_store_.get("queued")}
+                    "RUNNING": theme_store_.get("running"), "STARTING": theme_store_.get("queued"),
+                    "GONE": theme_store_.get("warn")}
     plain, dim, bold = cells_.style(fg=fg), cells_.style(fg=dim_c), cells_.style(fg=fg, bold=True)
     frame = cells_.style(fg=theme_store_.get("table_border"))
     spin = SPINNER[int(now / TICK_S) % len(SPINNER)]
@@ -172,12 +194,12 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     x, y, w, h = 1, 0, grid.width - 2, grid.height
     keys = "q quit · ↑↓ scroll · f follow"
     mark = banner_.SMALL  # letters in the hue, punctuation dim, the · bold: as the splash colors them
-    if w >= max(len(r) for r in mark) and h >= 14:
+    if w >= max(len(r) for r in mark) and h >= 20:
         letter, dot = cells_.style(fg=hue), cells_.style(fg=hue, bold=True)
         for i, row in enumerate(mark):
-            for col, ch in enumerate(row):
+            for c, ch in enumerate(row):
                 if ch != " ":
-                    grid.put(x + col, y + i, ch, dot if ch == "·" else (letter if ch.isalnum() else dim))
+                    grid.put(x + c, y + i, ch, dot if ch == "·" else (letter if ch.isalnum() else dim))
         y, h = y + len(mark), h - len(mark)
     at = grid.put(x, y, "─ ", frame)
     at = grid.put(at, y, title, cells_.style(fg=accent, bold=True))
@@ -186,71 +208,122 @@ def _draw(grid: cells_.Grid, title: str, run: Run | None, children: list[Child],
     y, h = y + 2, h - 2
 
     if run is None:
-        grid.put(x, y + 1, f"{spin} waiting for a headless run to start here", dim)
+        grid.put(x, y, f"{spin} waiting for a headless run to start here", dim)
         return 0
 
+    # Status line and prompt.
     status = run["status"] or ("RUNNING" if _pid_alive(run["pid"]) else "GONE")
     color = status_color.get(status, theme_store_.get("warn"))
-    elapsed = (run["end"] or now) - run["start"]
-    mark = spin if run["status"] is None and status == "RUNNING" else "●"
-    at = grid.put(x, y, f"{mark} {status}", cells_.style(fg=color, bold=True))
-    meta = f"   {_clock(elapsed)}   {run['model']}   turns {run['turns']}   pid {run['pid']}"
-    if run["resume"]:
-        meta += "   resumed"
-    grid.put(at, y, meta, dim, clip=(x, y, w, 1))
-    prompt = " ".join(run["prompt"].split()) or "(resumed tail)"
-    grid.put(x, y + 1, prompt[:w], plain)
-    grid.put(x, y + 2, "─" * w, frame)
+    t_end = run["end"] or now
+    for c in children:
+        t_end = max(t_end, c["end"] or now if c["status"] in ("RUNNING", "STARTING") else c["end"] or t_end)
+    at = grid.put(x, y, f"{spin if run['status'] is None and status == 'RUNNING' else '●'} {status}",
+                  cells_.style(fg=color, bold=True))
+    calls = len(run["steps"]) + sum(len(c["steps"]) for c in children)
+    meta = (f"   {_clock((run['end'] or now) - run['start'])}   {run['model']}   turns {run['turns']}   "
+            f"calls {calls}   subagents {len(children)}{'   resumed' if run['resume'] else ''}")
+    grid.put(at, y, meta[:max(0, x + w - at)], dim)
+    grid.put(x, y + 1, (" ".join(run["prompt"].split()) or "(resumed tail)")[:w], plain)
+    y, h = y + 3, h - 3
 
-    # Bottom block: question, result, subagents, phase line. Built first so the steps get what is left.
+    # Timeline: one lane for the run, one per subagent, on a shared time axis.
+    palette = theme_store_.get("banner_colors")
+    colors: dict[str, int] = {}
+    for st in run["steps"] + [st for c in children for st in c["steps"]]:
+        if st["name"] not in colors:
+            colors[st["name"]] = cells_.style(fg=palette[len(colors) % len(palette)])
+    styles = {"idle": frame, "error": cells_.style(fg=theme_store_.get("error")),
+              "live": cells_.style(fg=theme_store_.get("running"), bold=True)}
+    t0, span = run["start"], max(1.0, t_end - run["start"])
+    x0, aw = x + LANE_LABEL, max(10, w - LANE_LABEL - 1)
+    scale = (aw - 1) / span
+    tick = next((t for t in TICK_STEPS if span / t <= aw / 9), TICK_STEPS[-1])
+    grid.put(x, y, "timeline", dim)
+    for k in range(0, int(span // tick) + 1):
+        label = f"{k * tick // 60}m" if tick >= 60 else f"{k * tick}s"
+        cx = x0 + int(k * tick * scale)
+        if cx + len(label) <= x0 + aw:
+            grid.put(cx, y, "╷", frame)
+            grid.put(cx + 1, y, label, dim)
+    y += 1
+    lanes = [("main", run["status"] or status, t0, t_end if run["end"] is None else run["end"], run["steps"], None)]
+    lanes += [(c["name"], c["status"], c["start"], c["end"] or now, c["steps"], c["spawned_at"]) for c in children]
+    for i, (name, lane_status, a, b, steps, spawned) in enumerate(lanes):
+        lc = status_color.get(lane_status, theme_store_.get("warn"))
+        live = lane_status in ("RUNNING", "STARTING")
+        grid.put(x, y + i, f"{spin if live else '●'} ", cells_.style(fg=lc, bold=True))
+        grid.put(x + 2, y + i, name[:LANE_LABEL - 3], bold if i == 0 else plain)
+        _lane(grid, x0, y + i, aw, t0, scale, a, b, steps, colors, styles, spin)
+        if spawned is not None:  # the spawn: down from the main lane to where the subagent's lane begins
+            sx = x0 + min(aw - 1, max(0, int((spawned - t0) * scale)))
+            for r in range(1, i):
+                if grid.ch[y + r][sx] == " ":
+                    grid.put(sx, y + r, "│", frame)
+            grid.put(sx, y + i, "╰", frame)
+        if spawned is not None and not live:  # its result reached the parent here
+            grid.put(x0 + min(aw - 1, max(0, int((b - t0) * scale))), y, "◆", cells_.style(fg=lc, bold=True))
+    y += len(lanes)
+
+    # Activity: calls started per column, as a bar chart under the axis.
+    buckets = [0] * aw
+    for st in run["steps"] + [st for c in children for st in c["steps"]]:
+        buckets[min(aw - 1, max(0, int((st["start"] - t0) * scale)))] += 1
+    peak = max(buckets) or 1
+    grid.put(x, y, "activity", dim)
+    for i, n in enumerate(buckets):
+        if n:
+            grid.put(x0 + i, y, "▁▂▃▄▅▆▇█"[min(7, n * 8 // peak - (1 if n * 8 % peak == 0 else 0))],
+                     cells_.style(fg=hue))
+    y += 1
+
+    # Legend: each tool's color, calls and time.
+    at = x0
+    for name, sid in colors.items():
+        mine = [st for st in run["steps"] + [st for c in children for st in c["steps"]] if st["name"] == name]
+        secs = sum((st["end"] or now) - st["start"] for st in mine)
+        item = f"{name} {len(mine)} · {secs:.0f}s"
+        if at + len(item) + 4 > x + w:
+            break
+        grid.put(at, y, "■", sid)
+        at = grid.put(at + 2, y, item, dim) + 3
+    y, h = y + 2, h - (y + 2 - (grid.height - h))
+
+    # Bottom block: an open question, the result.
     bottom: list[tuple[str, int]] = []
     if run["question"] and run["status"] is None:
         bottom.append((f"? {run['question']}", cells_.style(fg=theme_store_.get("warn"), bold=True)))
-    if children:
-        bottom.append(("subagents", dim))
-        for c in children:
-            c_elapsed = _clock((c["end"] or now) - c["start"])
-            c_mark = spin if c["status"] in ("RUNNING", "STARTING") else "●"
-            detail = c["summary"] or c["last_tool"]
-            bottom.append((f"  {c_mark} {c['name']:<18} {c['status']:<8} {c_elapsed}  {detail}",
-                           cells_.style(fg=status_color.get(c["status"], theme_store_.get("warn")))))
     if run["status"] is not None:
-        bottom.append(("─" * w, frame))
         bottom.append((f"{run['status']} — {run['summary']}", cells_.style(fg=color, bold=True)))
-        for line in [l for l in run["body"].replace("**", "").replace("`", "").splitlines() if l.strip()][:6]:
+        for line in [l for l in run["body"].replace("**", "").replace("`", "").splitlines() if l.strip()][:4]:
             bottom.append((f"  {line}", plain))
     bottom.append((phase, dim))
 
-    rows_for_steps = max(1, h - 3 - len(bottom))
-    steps = run["steps"]
-    longest = max([((s["end"] or now) - s["start"]) for s in steps] or [1.0]) or 1.0
-    total = len(steps) * 2  # a step takes two rows: the call, then its result
-    top = max(0, total - rows_for_steps) if follow else max(0, min(scroll, total - rows_for_steps))
-    top += top % 2  # start on a call row, never on the result line under it
-    lines: list[tuple[str, int, int, Step | None]] = []  # (text, style, indent, step for the bar)
-    for i, s in enumerate(steps):
-        running = s["end"] is None
-        glyph, g_color = (spin, theme_store_.get("running")) if running else \
-            (("✗", theme_store_.get("error")) if s["error"] else ("✓", theme_store_.get("ok")))
-        lines.append((f"+{_clock(s['start'] - run['start'])}  {glyph}", cells_.style(fg=g_color), 0, s))
-        lines.append((s["output"] or ("…" if running else ""), dim, 13, None))
-    for row, (text, sid, indent, step) in enumerate(lines[top:top + rows_for_steps]):
-        yy = y + 3 + row
-        if step is None:
-            grid.put(x + indent, yy, text[:max(0, w - indent)], sid)
-            continue
-        at = grid.put(x, yy, text, sid)
-        at = grid.put(at + 1, yy, step["name"], bold)
-        dur = (step["end"] or now) - step["start"]
-        eighths = max(1, int(dur / longest * BAR_CELLS * 8))
-        bar = "━" * max(1, round(eighths / 8))
-        right = f"{dur:5.1f}s "
-        tail = len(right) + BAR_CELLS
-        grid.put(at + 1, yy, step["args"][:max(0, x + w - tail - at - 2)], dim)
-        grid.put(x + w - tail, yy, right, dim)
-        grid.put(x + w - BAR_CELLS, yy, bar, cells_.style(fg=accent if step["end"] is None else dim_c))
+    # Recent calls, one row each, all lanes merged by time.
+    merged = sorted([("main", st) for st in run["steps"]] + [(c["name"], st) for c in children for st in c["steps"]],
+                    key=lambda e: e[1]["start"])
+    rows = max(0, grid.height - y - len(bottom) - 2)
+    if rows:
+        grid.put(x, y, "─" * w, frame)
+        grid.put(x + 1, y, " calls ", dim)
+        y += 1
+    top = max(0, len(merged) - rows) if follow else max(0, min(scroll, len(merged) - rows))
+    for r, (lane, st) in enumerate(merged[top:top + rows]):
+        running = st["end"] is None
+        glyph, g_sid = (spin, styles["live"]) if running else (("✗", styles["error"]) if st["error"]
+                                                                else ("✓", cells_.style(fg=theme_store_.get("ok"))))
+        at = grid.put(x, y + r, f"+{_clock(st['start'] - t0)} ", dim)
+        at = grid.put(at, y + r, glyph, g_sid)
+        at = grid.put(at + 1, y + r, "■", colors[st["name"]])
+        at = grid.put(at + 1, y + r, st["name"], bold)
+        if lane != "main":
+            at = grid.put(at + 1, y + r, f"({lane})", dim)
+        dur = f"{(st['end'] or now) - st['start']:5.1f}s"
+        room = max(0, x + w - at - len(dur) - 2)
+        detail = st["args"] + (f"  → {st['output']}" if st["output"] else "")
+        grid.put(at + 1, y + r, detail[:room], dim)
+        grid.put(x + w - len(dur), y + r, dur, dim)
 
-    base = y + h - len(bottom)
+    base = grid.height - len(bottom)
     for i, (text, sid) in enumerate(bottom):
         grid.put(x, base + i, text[:w], sid)
     return top
@@ -283,7 +356,10 @@ def watch_() -> None:
             tracked = json.loads((storage / "tracked_subagents.json").read_text()).get("subagents", {})
         except (OSError, ValueError):
             pass
-        dirs = list(dict.fromkeys((run["children"] if run else []) + [str(_storage_path(pd)) for pd in tracked]))
+        spawns = {sp["storage"]: sp for sp in (run["children"] if run else [])}
+        for pd, entry in tracked.items():  # a subagent the tracker knows before its STARTED line was read
+            spawns.setdefault(str(_storage_path(pd)), Spawn(storage=str(_storage_path(pd)),
+                                                            at=float(entry.get("started_at") or time.time())))
         phase = ""
         try:
             activity = json.loads((storage / "activity.json").read_text())
@@ -291,7 +367,7 @@ def watch_() -> None:
             phase = f"· {activity.get('phase', '')}{': ' + tools if tools else ''}  {_clock(time.time() - activity.get('since', time.time()))}"
         except (OSError, ValueError):
             pass
-        return [_child(d) for d in dirs], phase
+        return [_child(sp) for sp in spawns.values()], phase
 
     if args.once:
         size = shutil.get_terminal_size(fallback=(100, 30))

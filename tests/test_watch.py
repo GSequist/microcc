@@ -49,9 +49,11 @@ def test_finished_run_shows_steps_and_result(tmp_path):
         {"type": "run_end", "status": "DONE", "summary": "3 duplicates found", "body": "- **one**\n- `two`"},
     ])
     frame = _frame(tmp_path, project)
-    assert "● DONE" in frame and "reconcile november" in frame and "turns 1" in frame
-    assert "✓ read_ data/invoices.csv" in frame and "145 rows" in frame
-    assert "✗ bash_ python check.py" in frame
+    assert "● DONE" in frame and "reconcile november" in frame and "turns 1" in frame and "calls 2" in frame
+    assert "timeline" in frame and "● main" in frame and "█" in frame and "activity" in frame
+    assert "read_ 1 ·" in frame and "bash_ 1 ·" in frame  # the legend: each tool's calls and time
+    assert "✓ ■ read_ data/invoices.csv  → 145 rows" in frame
+    assert "✗ ■ bash_ python check.py" in frame  # cd <project> && dropped, nonzero exit is a failure
     assert "DONE — 3 duplicates found" in frame and "- one" in frame and "**" not in frame
 
 
@@ -94,3 +96,27 @@ def test_quits_on_plain_and_kitty_encoded_keys(tmp_path):
         finally:
             proc.kill()
             os.close(master)
+
+
+def test_subagent_gets_its_own_lane(tmp_path):
+    project, child = str(tmp_path / "proj"), str(tmp_path / "proj" / "child")
+    code = "import sys; from micro_cc.utils.msg_store_ import _storage_path; print(_storage_path(sys.argv[1]))"
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": SRC}
+    child_store = subprocess.run([sys.executable, "-c", code, child], env=env, capture_output=True, text=True,
+                                 check=True).stdout.strip()
+    _write_events(tmp_path, project, [
+        {"type": "run_start", "model": "m1", "resume": False, "prompt": "boss"},
+        {"type": "tool_call", "name": "bash_", "input": {"command": "microcc-headless child"}, "id": "a"},
+        {"type": "tool_result", "name": "bash_", "id": "a",
+         "output": f"> STARTED — child running detached as pid 4242 (log: {child_store}/headless.log)."},
+        {"type": "run_end", "status": "DONE", "summary": "merged", "body": ""},
+    ])
+    _write_events(tmp_path, child, [
+        {"type": "run_start", "model": "m1", "resume": False, "prompt": "part"},
+        {"type": "tool_call", "name": "grep_", "input": {"pattern": "x"}, "id": "c"},
+        {"type": "tool_result", "name": "grep_", "output": "3 hits", "id": "c"},
+        {"type": "run_end", "status": "DONE", "summary": "found 3", "body": ""},
+    ])
+    frame = _frame(tmp_path, project, width=110, height=30)
+    assert "subagents 1" in frame and "● child" in frame and "╰" in frame and "◆" in frame
+    assert "grep_ (child) x" in frame and "grep_ 1 ·" in frame
