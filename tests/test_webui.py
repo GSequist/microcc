@@ -224,7 +224,6 @@ class GuiTests(unittest.TestCase):
             ("search_tools", {"action": "add", "names": "message_session_"}, None),
             ("use_tool_", {"name": "message_session_", "args": {"action": "list"}}, None),
             ("monitor_", {"action": "list"}, None),
-            ("monitor_", {"action": "schedules"}, None),
             ("monitor_", {"action": "check", "targets": ["/definitely/not/a/subagent"]}, None),
         ]
         r = self.chat("run everything", [{"tool": n, "args": a} for n, a, _ in steps] + [{"text": "all done"}])

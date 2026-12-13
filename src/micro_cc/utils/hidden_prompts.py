@@ -59,7 +59,7 @@ SETUP = (
     "change was overwritten by an upgrade.\n"
     "So if the user asks for a behavior change — 'make the status bar show "
     "X', 'add a tool that does Y', 'change how you plan', 'wake me in 20 "
-    "minutes' needs no edit: load timer_ via search_tools) — you can implement it in "
+    "minutes' needs no edit: load schedule_ via search_tools) — you can implement it in "
     "the source and it will take effect. Say so plainly and concretely. "
     "Prefer a mod over a source edit: anything on screen beyond the status "
     "bar text, a slash command or a key binding goes in "

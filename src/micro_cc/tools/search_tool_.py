@@ -16,7 +16,7 @@ from micro_cc.tools.scene_tool_ import scene_
 from micro_cc.tools.chart_tool_ import chart_
 from micro_cc.tools.computer_tool_ import computer
 from micro_cc.tools.message_session_ import message_session_
-from micro_cc.tools.monitor_ import monitor_
+from micro_cc.tools.monitor_ import schedule_
 from micro_cc.tools.reload_tool_ import reload_harness_
 from micro_cc.tools.web_tools_ import (
     visit_url,
@@ -51,23 +51,7 @@ def _register(func, search_text: str):
     }
 
 
-async def timer_(delay: str, prompt: str, *, project_dir: str, repeat: bool = False, durable: bool = False) -> str:
-    """Wake yourself later: `prompt` arrives as a new turn after `delay` ("20m", "2h", or a 5-field cron).
-    One-shot unless repeat=True (recurring auto-expires after 7 days). Minimum 1 minute; fires only in the
-    interactive session. durable=True survives restarts. Cancel/list via monitor_(action="unschedule"/"schedules").
-
-    Args:
-        delay: interval like "20m"/"2h", or a 5-field cron in local time.
-        prompt: what to tell yourself when it fires.
-        repeat: repeat on that cadence instead of firing once.
-        durable: persist across restarts.
-    """
-    return await monitor_(
-        "schedule", project_dir=project_dir, spec=delay, prompt=prompt, recurring=repeat or None, durable=durable
-    )
-
-
-_register(timer_, "timer alarm wake remind reminder later delay wait schedule sleep cron interval follow up check back in")
+_register(schedule_, "schedule timer alarm wake remind reminder later delay cron interval follow up check back in every morning poll new emails files records keep checking")
 _register(message_session_, "message notify tell list find discover other running micro-cc sessions peers terminal cross-session communicate")
 _register(reload_harness_, "reload restart relaunch harness self apply changes edited source mods mod modification")
 _register(chart_, "chart graph plot diagram visualize visualise line bar histogram scatter heatmap trend timeseries distribution compare numbers over time 3d surface")
@@ -195,11 +179,10 @@ def list_mcps(*, project_dir: str = "") -> str:
 
 
 def _summary(text: str) -> str:
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if line:
-            return line
-    return ""
+    """First sentence of a schema description (schema.py joins docstring lines, so not the first line)."""
+    text = " ".join((text or "").split())
+    head, *rest = text.split(". ", 1)
+    return (head + ("." if rest else ""))[:200]
 
 
 def tools_dir() -> Path:

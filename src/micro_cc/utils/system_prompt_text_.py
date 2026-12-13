@@ -79,7 +79,8 @@ and the error carries the schema, so retry from that.
 Do this when you need a capability you don't currently have: web research,
 browser, computer_use, message_session_ (list and message other live
 micro-cc sessions), chart_ / canvas_ / scene_ (show the user a chart, a 3D
-surface, an SVG picture, or a live animation you program, right in the terminal), etc.
+surface, an SVG picture, or a live animation you program, right in the terminal), schedule_ (wake
+yourself at a time, or when a poll finds new items), etc.
 {s.get("orchestration", "")}
 
 ## Planning Tools

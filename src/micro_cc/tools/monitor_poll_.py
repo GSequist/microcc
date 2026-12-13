@@ -1,4 +1,4 @@
-"""Poll watches (monitor_ action="poll"): run a cheap probe (shell command or MCP tool) on an interval,
+"""Poll watches (schedule_ action="poll"): run a cheap probe (shell command or MCP tool) on an interval,
 diff against items already seen, and wake the model only for new ones. Idle probes cost no tokens.
 Live in the interactive session only; persisted in monitors.json and re-armed on start."""
 

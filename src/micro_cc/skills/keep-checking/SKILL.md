@@ -5,26 +5,26 @@ description: "Use when the user wants something checked or done repeatedly in th
 
 # Keep checking
 
-Use `monitor_`; it wakes you only when something happens. Never loop or sleep in bash.
+Poll and schedule live in `schedule_` (load it first: `search_tools(action="add", names="schedule_")`, then call via `use_tool_`); a live stream is `monitor_(action="watch")`. Each wakes you only when something happens. Never loop or sleep in bash.
 
 ## Pick one
 
 | User wants | Use |
 |---|---|
-| React to **new things** (emails, files, records) | `action="poll"` |
-| React to a **live stream** (a log, a running process) | `action="watch"` with `tail -f … \| grep --line-buffered …` |
-| Act **at a time** ("every morning at 9", "in 20 min") | `action="schedule"` |
+| React to **new things** (emails, files, records) | `schedule_(action="poll")` |
+| React to a **live stream** (a log, a running process) | `monitor_(action="watch")` with `tail -f … \| grep --line-buffered …` |
+| Act **at a time** ("every morning at 9", "in 20 min") | `schedule_(action="schedule")` |
 
 ## Poll
 
 ```
-monitor_(action="poll", spec="5m", description="new emails",
-         mcp_tool="search_threads", mcp_args={"query": "is:unread in:inbox"}, key="id",
-         prompt="For each new email: read it, draft a reply as a DRAFT. Never send.")
+schedule_(action="poll", spec="5m", description="new emails",
+          mcp_tool="search_threads", mcp_args={"query": "is:unread in:inbox"}, key="id",
+          prompt="For each new email: read it, draft a reply as a DRAFT. Never send.")
 
-monitor_(action="poll", spec="2m", description="new Desktop files",
-         command="ls -1 ~/Desktop",
-         prompt="Upload each new file to <API> with curl, then tell the user.")
+schedule_(action="poll", spec="2m", description="new Desktop files",
+          command="ls -1 ~/Desktop",
+          prompt="Upload each new file to <API> with curl, then tell the user.")
 ```
 
 - Load the MCP tool with `search_tools` first and call it once yourself, so you know the args and output work.

@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(REPO, "src"))
 
 from micro_cc.tools import monitor_poll_ as mp, monitor_store_ as store, monitor_watch_ as mw  # noqa: E402
 from micro_cc.tools import mcp_oauth  # noqa: E402
-from micro_cc.tools.monitor_ import monitor_  # noqa: E402
+from micro_cc.tools.monitor_ import monitor_, schedule_  # noqa: E402
 
 
 def _write(path, text, mode="a"):
@@ -56,20 +56,20 @@ class Polls(unittest.IsolatedAsyncioTestCase):
         mp.set_wake_callback(None)
 
     async def _start(self, **kw):
-        out = await monitor_("poll", project_dir=self.pd, spec="5m", description="feed",
+        out = await schedule_("poll", project_dir=self.pd, spec="5m", description="feed",
                              command=f"cat {self.feed}", prompt="handle them", **kw)
         self.assertIn("Poll started", out, out)
         return out.split("Poll started: ")[1].split(" ")[0]
 
     async def test_refused_without_listener(self):
         mp.set_wake_callback(None)
-        out = await monitor_("poll", project_dir=self.pd, spec="5m", description="x", command="echo a")
+        out = await schedule_("poll", project_dir=self.pd, spec="5m", description="x", command="echo a")
         self.assertIn("unavailable", out)
 
     async def test_validation(self):
-        out = await monitor_("poll", project_dir=self.pd, spec="5m", description="x")
+        out = await schedule_("poll", project_dir=self.pd, spec="5m", description="x")
         self.assertIn("exactly one of command or mcp_tool", out)
-        out = await monitor_("poll", project_dir=self.pd, spec="soon", description="x", command="echo")
+        out = await schedule_("poll", project_dir=self.pd, spec="soon", description="x", command="echo")
         self.assertIn("invalid poll interval", out)
 
     async def test_baseline_then_only_new_items_wake(self):

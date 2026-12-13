@@ -439,6 +439,40 @@ class HeadlessWaitTests(LoopCase):
         self.assertNotIn(headless.NO_SUBAGENTS_HINT, headless._build_prompt("go", []))
 
 
+class HeadlessBackgroundTests(LoopCase):
+    """A headless boss that ends its turn while a `cmd &` runs is woken when it exits, or kills it at the deadline."""
+
+    def setUp(self):
+        super().setUp()
+        p = patch.object(headless, "WAKE_POLL_S", 0.05)
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_finished_background_job_wakes_the_boss(self):
+        model = Scripted(
+            turn(direct("b1", "bash_", command="(sleep 0.5; echo bgdone) &", description="start job")),
+            final("started, will report"),
+            final("job finished\nSTATUS: DONE — reported"),
+        )
+        with patch("micro_cc.claude_loop_.model_call", model):
+            result = await headless.run_headless(self.tmp.name, "run the job", wait_timeout=10)
+        self.assertEqual(result["status"], "DONE")
+        self.assertEqual(len(model.inputs), 3)
+        self.assertIn("finished", json.dumps(model.inputs[2]))
+
+    async def test_hung_background_job_is_killed_at_the_deadline(self):
+        model = Scripted(
+            turn(direct("b1", "bash_", command="sleep 30 &", description="start job")),
+            final("started"),
+        )
+        with patch("micro_cc.claude_loop_.model_call", model):
+            result = await asyncio.wait_for(headless.run_headless(self.tmp.name, "run the job", wait_timeout=0.5), 10)
+        self.assertEqual(result["status"], "FAILED")
+        self.assertIn("sleep 30", result["summary"])
+        from micro_cc.tools.bash_tool import list_background_processes
+        self.assertEqual(list_background_processes(), [])
+
+
 class NestedSpawnTests(unittest.TestCase):
     def test_subagent_cannot_register_a_subagent(self):
         boss, child, grandchild = (tempfile.mkdtemp(prefix=f"mcc-{n}-") for n in ("boss", "child", "grand"))

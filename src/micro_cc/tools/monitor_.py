@@ -370,10 +370,7 @@ def _format_watch_or_poll(target: str) -> str | None:
 
 
 async def monitor_(
-    action: Literal[
-        "check", "watch", "poll", "stop", "list",
-        "schedule", "schedules", "unschedule",
-    ],
+    action: Literal["check", "watch", "stop", "list"],
     *,
     project_dir: str,
     targets: Optional[List[str]] = None,
@@ -382,79 +379,35 @@ async def monitor_(
     watch_id: Optional[str] = None,
     timeout_ms: int = 300_000,
     persistent: bool = False,
-    spec: Optional[str] = None,
-    prompt: Optional[str] = None,
-    recurring: Optional[bool] = None,
     durable: bool = False,
-    schedule_id: Optional[str] = None,
-    mcp_tool: Optional[str] = None,
-    mcp_args: Optional[dict] = None,
-    key: Optional[str] = None,
     max_age_days: Optional[float] = None,
 ) -> str:
     """
-    Background work: headless subagents, background bash PIDs, live streaming watches,
-    and scheduled prompts. Pick an action:
+    Work already running in the background: headless subagents, `cmd &` bash jobs, live watches.
 
-    action="check": snapshot of `targets` (mixed freely). A subagent project_dir (absolute,
-    as passed to microcc-headless) reports DONE/FAILED/PAUSED/NEEDS_INPUT, a summary, unread
-    message_session_ mail, and while running an activity line (pid alive, "running <tool> for 3m",
-    or "waiting on the model for 4m") to tell stuck from slow. A bash PID (digit string, from
-    bash_'s "stop with bash_(...)" line) reports whether it runs plus an output tail. Never
-    blocks or talks to a running process; safe to repeat. A PAUSED subagent has exited:
-    relaunch it with `microcc-headless <project_dir> "<answer>"`. Not for live sessions
-    reached with message_session_.
+    action="check": snapshot of `targets` (mixed freely), never blocks, safe to repeat. A subagent
+    project_dir reports DONE/FAILED/PAUSED/NEEDS_INPUT, a summary, unread mail, and while running
+    what it is doing (to tell stuck from slow); a PAUSED one has exited, relaunch it with
+    `microcc-headless <project_dir> "<answer>"`. A bash PID reports whether it runs plus an output tail.
 
-    action="watch": start a live streaming watch. `command` is a shell pipeline whose stdout
-    lines are events (e.g. `tail -f server.log | grep --line-buffered ERROR`); `description`
-    labels every notification. Matching lines arrive as their own turn, no polling needed
-    (a top-level headless run stays up until its timed watches end; persistent ones do not
-    keep it alive). persistent=True runs for the whole session; otherwise it is
-    killed after timeout_ms (default 5 min, max 1h). Stderr goes to a file: if the command
-    seems to fail, check it with action="check" targets=[watch_id]. A watch that fires too
-    fast is auto-stopped with a notice to tighten the filter.
+    action="watch": stream events from a shell pipeline; each stdout line arrives as its own turn
+    (e.g. `tail -f server.log | grep --line-buffered ERROR`), `description` labels them. Killed
+    after timeout_ms (default 5 min, max 1h) unless persistent=True; durable=True also survives
+    restarts. A headless run stays up until its timed watches end. Stderr: check targets=[watch_id].
 
-    action="poll": check something on an interval and wake only when NEW items appear (new
-    emails, new files, new API records). The probe is either a shell `command` (one item per
-    output line, e.g. `ls -1 ~/Desktop`) or an MCP tool (`mcp_tool` + `mcp_args`, the name you
-    would pass to use_tool_). `key` diffs JSON output by that field (e.g. "id") instead of by line.
-    `spec` is the interval ("5m"; minimum 1 minute). `prompt` holds the standing instructions,
-    repeated with every wake. Existing items count as seen at start; a probe that is unchanged
-    costs no tokens. It stops itself on expired MCP auth, after 5 failed probes in a row, or after
-    max_age_days (default 7, 0 = never), and wakes you with the reason. Interactive session only.
+    action="stop": stop watch or poll `watch_id`. action="list": active watches and polls.
 
-    action="stop": stop watch or poll `watch_id` early.
-    action="list": active watches and polls, in case an id was lost.
-
-    action="schedule": fire `prompt` later, once or repeating. `spec` is an interval
-    ("20m", "2h", "every 5 minutes") or a 5-field cron in local time ("*/5 * * * *",
-    "0 9 * * 1-5"). The prompt arrives as its own turn when due. Intervals default to one-shot,
-    cron defaults to recurring; override with recurring=True/False. Recurring schedules auto-expire
-    after max_age_days (default 7; one final fire, then deleted), so tell the user. Schedules fire
-    only in the interactive session, never in a headless run.
-
-    durable=True (watch/poll/schedule) survives closing and reopening microcc; by default they
-    last the session (persistent watches and polls also survive a self-reload).
-
-    action="schedules": list every schedule (durable and session-only) with id, cadence, next fire.
-    action="unschedule": cancel `schedule_id`.
+    Timed prompts and polling for new items: search_tools add schedule_ (interactive session only).
 
     Args:
-        targets: For "check": project_dir paths and/or PIDs, mixed freely.
-        command: For "watch": the shell pipeline to run. For "poll": the probe command.
-        description: For "watch"/"poll"/"schedule": short label for notifications.
+        targets: For "check": subagent project_dirs and/or bash PIDs.
+        command: For "watch": the shell pipeline.
+        description: For "watch": label for notifications.
         watch_id: For "stop": the id returned when the watch or poll started.
         timeout_ms: For "watch": kill after this long unless persistent.
-        persistent: For "watch": run for the whole session instead of timing out.
-        spec: For "schedule": interval or 5-field cron. For "poll": interval.
-        prompt: For "schedule": the prompt to enqueue when it fires. For "poll": instructions sent with new items.
-        recurring: For "schedule": repeat on cadence; default inferred from spec.
-        durable: For "watch"/"poll"/"schedule": survive restarts (default False).
-        schedule_id: For "unschedule": the id returned when scheduled.
-        mcp_tool: For "poll": MCP tool to call as the probe, instead of command.
-        mcp_args: For "poll": arguments for mcp_tool.
-        key: For "poll": JSON field that identifies an item (e.g. "id"); omit to diff by line.
-        max_age_days: For "poll"/"schedule"/durable "watch": stop after this many days (default 7, 0 = never).
+        persistent: For "watch": run for the whole session.
+        durable: For "watch": survive restarts.
+        max_age_days: For a durable "watch": stop after this many days (default 7, 0 = never).
     """
     if action == "check":
         if not targets:
@@ -479,18 +432,6 @@ async def monitor_(
             durable=durable, max_age_days=max_age_days,
         )
 
-    if action == "poll":
-        if not description or not spec or bool(command) == bool(mcp_tool):
-            return "Error: action='poll' requires description, spec, and exactly one of command or mcp_tool."
-        every = sched.parse_interval(spec)
-        if every is None:
-            return f"Error: invalid poll interval '{spec}'. Use e.g. '5m', '1h', 'every 10 minutes'."
-        return await polls.start_poll(
-            project_dir, description=description, every=every, command=command,
-            mcp_tool=mcp_tool, mcp_args=mcp_args, key=key, prompt=prompt,
-            durable=durable, max_age_days=max_age_days,
-        )
-
     if action == "stop":
         if not watch_id:
             return "Error: action='stop' requires watch_id."
@@ -505,6 +446,68 @@ async def monitor_(
                 line += f" · {p['fails']} failed probe(s), last: {p['last_error']}"
             lines.append(line)
         return "\n".join(lines) or "No active watches or polls."
+
+    return (f"Error: unknown action '{action}'. Use check|watch|stop|list "
+            "(schedule, poll and their listing moved to schedule_: search_tools add schedule_).")
+
+
+async def schedule_(
+    action: Literal["schedule", "schedules", "unschedule", "poll"],
+    *,
+    project_dir: str,
+    spec: Optional[str] = None,
+    prompt: Optional[str] = None,
+    description: Optional[str] = None,
+    recurring: Optional[bool] = None,
+    durable: bool = False,
+    schedule_id: Optional[str] = None,
+    command: Optional[str] = None,
+    mcp_tool: Optional[str] = None,
+    mcp_args: Optional[dict] = None,
+    key: Optional[str] = None,
+    max_age_days: Optional[float] = None,
+) -> str:
+    """
+    Wake yourself later with a timed prompt, or when a poll finds new items (interactive session only;
+    a headless run stores these but never fires them).
+
+    action="schedule": `prompt` arrives as its own turn when due. `spec` is an interval ("20m", "2h",
+    "every 5 minutes") or a 5-field local cron ("0 9 * * 1-5"). Intervals are one-shot, cron
+    repeats; override with recurring. Recurring ones expire after max_age_days (default 7): tell the user.
+
+    action="poll": run a probe every `spec` (min 1m) and wake only on NEW items. The probe is a shell
+    `command` (one item per line, e.g. `ls -1 ~/Desktop`) or an MCP tool (`mcp_tool` + `mcp_args`, as
+    passed to use_tool_); `key` diffs JSON by that field. `prompt` = standing instructions repeated on
+    every wake. Existing items count as seen; an unchanged probe costs nothing. Stops itself on expired
+    MCP auth, 5 failed probes, or max_age_days. Stop or list it with monitor_ (stop/list).
+
+    action="schedules": list schedules. action="unschedule": cancel `schedule_id`.
+    durable=True survives closing microcc; default is this session only.
+
+    Args:
+        spec: For "schedule": interval or 5-field cron. For "poll": interval.
+        prompt: For "schedule": what to tell yourself. For "poll": instructions sent with new items.
+        description: Short label for notifications (required for "poll").
+        recurring: For "schedule": repeat on cadence; default inferred from spec.
+        durable: Survive restarts (default False).
+        schedule_id: For "unschedule": the id returned when scheduled.
+        command: For "poll": the probe shell command.
+        mcp_tool: For "poll": MCP tool to call as the probe, instead of command.
+        mcp_args: For "poll": arguments for mcp_tool.
+        key: For "poll": JSON field that identifies an item (e.g. "id"); omit to diff by line.
+        max_age_days: Stop after this many days (default 7, 0 = never).
+    """
+    if action == "poll":
+        if not description or not spec or bool(command) == bool(mcp_tool):
+            return "Error: action='poll' requires description, spec, and exactly one of command or mcp_tool."
+        every = sched.parse_interval(spec)
+        if every is None:
+            return f"Error: invalid poll interval '{spec}'. Use e.g. '5m', '1h', 'every 10 minutes'."
+        return await polls.start_poll(
+            project_dir, description=description, every=every, command=command,
+            mcp_tool=mcp_tool, mcp_args=mcp_args, key=key, prompt=prompt,
+            durable=durable, max_age_days=max_age_days,
+        )
 
     if action == "schedule":
         if not spec or not prompt:
@@ -535,7 +538,7 @@ async def monitor_(
         return (
             f"Scheduled {task['id']} — {label} ({kind}, {scope}).{extra} "
             f"It fires as its own turn when due. Cancel with "
-            f"monitor_(action='unschedule', schedule_id='{task['id']}')."
+            f"schedule_(action='unschedule', schedule_id='{task['id']}')."
         )
 
     if action == "schedules":
@@ -551,7 +554,4 @@ async def monitor_(
             return f"Unscheduled {schedule_id}."
         return f"No schedule with id '{schedule_id}'."
 
-    return (
-        f"Error: unknown action '{action}'. Use "
-        "check|watch|poll|stop|list|schedule|schedules|unschedule."
-    )
+    return f"Error: unknown action '{action}'. Use schedule|schedules|unschedule|poll."

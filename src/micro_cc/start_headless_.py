@@ -194,10 +194,11 @@ WAIT_TIMEOUT_S = 4 * 3600  # idle cap: max wait for the next subagent checkpoint
 async def _next_wake(
     project_dir: str, cache: dict, wake_buf: list, wake_ev: asyncio.Event, deadline: float, subagents: bool = True,
 ) -> str | None:
-    """Block for the next subagent checkpoint, watch event or inbox mail (watch events only if not subagents);
-    None when nothing is pending. Raises TimeoutError at the deadline."""
+    """Block for the next subagent checkpoint, watch event, inbox mail or background-process notice (watch events
+    only if not subagents); None when nothing is pending. Raises TimeoutError at the deadline."""
     from micro_cc.tools.monitor_ import poll_checkpoints, checkpoint_turn, CHECKPOINT_STATUSES
     from micro_cc.tools.monitor_watch_ import list_watches
+    from micro_cc.tools.bash_tool import format_background_status, list_background_processes
     from micro_cc.utils.subagent_tracker_ import mark_notified, prune
     while True:
         wake_ev.clear()
@@ -206,6 +207,9 @@ async def _next_wake(
         # Notifications lead so the turn renders as a card; watch lines and mail follow as text.
         parts = [checkpoint_turn(woken)] if woken else []
         parts, wake_buf[:] = parts + wake_buf, []
+        bg = format_background_status()  # a `cmd &` that finished or looks stuck; each notice shows once
+        if bg:
+            parts.append(f"<process-status>\n{bg}\n</process-status>")
         mail = peek_mail(project_dir) if subagents else []
         parts += [f"[incoming from {m['from']} #{m['id'][:12]}]\n{m['text']}" for m in mail]
         if parts:
@@ -215,7 +219,7 @@ async def _next_wake(
             prune(project_dir)
             return "\n\n".join(parts)
         running = [r for r in rows if r["status"] not in CHECKPOINT_STATUSES]
-        if not running and not [w for w in list_watches() if not w["persistent"]]:
+        if not running and not [w for w in list_watches() if not w["persistent"]] and not list_background_processes():
             return None
         left = deadline - time.monotonic()
         if left <= 0:
@@ -227,10 +231,12 @@ async def _next_wake(
 
 
 async def _abandon_pending(project_dir: str) -> list[str]:
-    """On wait timeout or kill: SIGTERM running subagents and drop their records; returns what was still pending."""
+    """On wait timeout or kill: SIGTERM running subagents, kill `cmd &` jobs, drop their records; returns what was pending."""
     from micro_cc.tools.monitor_watch_ import list_watches
+    from micro_cc.tools.bash_tool import kill_background_processes, list_background_processes
     from micro_cc.utils.subagent_tracker_ import read_tracked, update_status, mark_notified, prune
-    cut = []
+    cut = [f"PID {p['pid']} ({p['command'][:60]})" for p in list_background_processes()]
+    kill_background_processes()
     for pd, e in read_tracked(project_dir)["subagents"].items():
         if e.get("status") != "RUNNING":
             continue
@@ -433,6 +439,9 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
 
     for w in monitor_watch_.list_watches():
         await monitor_watch_.stop_watch(w["watch_id"])  # persistent ones would block the drain below
+    # Backstop: a `cmd &` still alive (a subagent's, or a server) would hang the drain below on its output pipe.
+    from micro_cc.tools.bash_tool import kill_background_processes
+    kill_background_processes()
 
     try:
         await _drain_background_tasks()

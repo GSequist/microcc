@@ -447,6 +447,11 @@ async def bash_(
 ) -> str:
     """Execute a bash command.
 
+    To run a job in the background (one that may outlast `timeout`, or a server that never exits), end it
+    with `&`: the call returns at once without its output, and a notice arrives in a later turn when it
+    finishes or looks stuck; don't poll with sleep, `monitor_` checks or stops it. Never add `&` to
+    `microcc-headless`: it detaches itself, and its STARTED/REFUSED line must come back in this call.
+
     Args:
         command: The bash command to execute
         description: What this does, in plain words for a non-technical user who may have to approve it (5-12 words, e.g. "Convert the report to PDF")
@@ -535,15 +540,15 @@ async def bash_(
 
         survivor_output_path = await _track_survivors(proc.pid, command, cwd, project_dir)
         if survivor_output_path is not None:
-            # Live survivor pipes go to _drain_to_file; already-EOF'd ones are just cancelled.
+            # Live survivor pipes go to _drain_to_file. The old drain is cancelled first: its reader on the same fd
+            # would be replaced, never see EOF, and stay pending forever (hanging headless's final task drain).
             handed_off = []
-            if stdout_task.done():
-                await _cancel(stdout_task)
-            else:
+            live_out, live_err = not stdout_task.done(), not stderr_task.done()
+            await _cancel(stdout_task)
+            await _cancel(stderr_task)
+            if live_out:
                 handed_off.append(asyncio.ensure_future(_drain_to_file(proc.stdout, survivor_output_path)))
-            if stderr_task.done():
-                await _cancel(stderr_task)
-            else:
+            if live_err:
                 handed_off.append(asyncio.ensure_future(_drain_to_file(proc.stderr, survivor_output_path)))
             if handed_off:
                 _output_drain_tasks[proc.pid] = tuple(handed_off)
