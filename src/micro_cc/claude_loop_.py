@@ -202,7 +202,10 @@ async def claude_loop(
     default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ not in disallowed]
     tool_schemas = []
     for tool in default_tools:
-        tool_schemas.append(function_to_schema(tool))
+        schema = function_to_schema(tool)
+        if schema["name"] == "bash_" and surface == "tui":  # only the TUI fires schedules
+            schema["description"] += " To come back later instead of sleeping, schedule_ (load via search_tools) wakes you."
+        tool_schemas.append(schema)
 
     tools = {}
     for tool in default_tools:
