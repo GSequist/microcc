@@ -383,7 +383,7 @@ async def monitor_(
     max_age_days: Optional[float] = None,
 ) -> str:
     """
-    Work already running in the background: headless subagents, `cmd &` bash jobs, live watches.
+    Work already running in the background: headless subagents, background bash jobs, live watches.
 
     action="check": snapshot of `targets` (mixed freely), never blocks, safe to repeat. A subagent
     project_dir reports DONE/FAILED/PAUSED/NEEDS_INPUT, a summary, unread mail, and while running
@@ -396,8 +396,6 @@ async def monitor_(
     restarts. A headless run stays up until its timed watches end. Stderr: check targets=[watch_id].
 
     action="stop": stop watch or poll `watch_id`. action="list": active watches and polls.
-
-    Timed prompts and polling for new items: search_tools add schedule_ (interactive session only).
 
     Args:
         targets: For "check": subagent project_dirs and/or bash PIDs.
