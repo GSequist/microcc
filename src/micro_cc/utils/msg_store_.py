@@ -162,6 +162,33 @@ def inflight_path(project_dir: str) -> Path:
     return _get_storage_dir(project_dir) / "inflight.jsonl"
 
 
+def note_inflight(project_dir: str, rec: dict) -> None:
+    """One sidecar line as a call starts or finishes; with Postgres the batch so far also goes to the copy, so a
+    machine that dies mid-batch leaves its finished results to whichever machine resumes."""
+    try:
+        with open(inflight_path(project_dir), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass  # disk full: the sidecar is a crash record, the tool still runs and its result is stored
+    if project_dir in _replicas:
+        try:
+            pg_store_.set_inflight(_replica_conn(project_dir), project_dir, _read_inflight(project_dir))
+        except Exception as e:
+            print(f"[msg_store_] inflight not replicated: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def clear_inflight(project_dir: str) -> None:
+    """The batch's results row is stored: the sidecar, and its copy, are spent."""
+    path = inflight_path(project_dir)
+    had = path.exists()
+    path.unlink(missing_ok=True)
+    if had and project_dir in _replicas:
+        try:
+            pg_store_.set_inflight(_replica_conn(project_dir), project_dir, None)
+        except Exception as e:
+            print(f"[msg_store_] inflight not cleared: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def _read_inflight(project_dir: str) -> dict:
     """{tool_use_id: {"started": True, "result": text?}} from a batch a crash cut off; {} when none."""
     calls = {}
@@ -402,6 +429,11 @@ def _sync_with_replica(project_dir: str) -> None:
             _rewrite_all(project_dir, pg_store_.read_rows(conn, project_dir), raw=True)
             _take_checkpoints_from_replica(project_dir, _persisted[project_dir][0])
         _replica_rows[project_dir] = _on_disk(project_dir)[0]
+        # A batch a crash cut off on another machine: its sidecar comes back, so load_msgs's repair keeps its results.
+        if not inflight_path(project_dir).exists():
+            remote_batch = pg_store_.load_inflight(conn, project_dir)
+            if remote_batch:
+                inflight_path(project_dir).write_text("".join(json.dumps(r) + "\n" for r in remote_batch.values()))
 
 
 def _replica_conn(project_dir: str):

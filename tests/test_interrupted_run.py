@@ -434,6 +434,25 @@ class HeadlessWaitTests(LoopCase):
             result = await headless.run_headless(self.boss, "go", wait_timeout=30, no_subagents=True)
         self.assertEqual((result["status"], len(model.inputs)), ("DONE", 1))
 
+    async def test_status_rules_ride_in_the_system_prompt_not_the_user_prompt(self):
+        model = Scripted(final("nothing new on this ticket\nSTATUS: DONE_QUIET — no change since last run"))
+        with patch.dict(os.environ, {}), patch("micro_cc.claude_loop_.model_call", model):
+            os.environ.pop(headless._SUBAGENT_ENV, None)
+            result = await headless.run_headless(self.boss, "check the ticket", wait_timeout=0, no_subagents=True)
+        sent = model.inputs[0]
+        system = " ".join(json.dumps(m["content"]) for m in sent if m.get("role") == "system")
+        users = " ".join(json.dumps(m["content"]) for m in sent if m.get("role") == "user")
+        self.assertIn("STATUS: DONE_QUIET", system)
+        self.assertNotIn("STATUS: DONE", users)
+        self.assertEqual((result["status"], result["outcome"], result["reason"]), ("DONE", "done", "nothing_to_report"))
+
+    async def test_plain_done_is_still_model_reported(self):
+        model = Scripted(final("did it\nSTATUS: DONE — booked"))
+        with patch.dict(os.environ, {}), patch("micro_cc.claude_loop_.model_call", model):
+            os.environ.pop(headless._SUBAGENT_ENV, None)
+            result = await headless.run_headless(self.boss, "go", wait_timeout=0, no_subagents=True)
+        self.assertEqual((result["status"], result["reason"]), ("DONE", "model_reported"))
+
     def test_no_subagents_prompt_hint(self):
         self.assertIn(headless.NO_SUBAGENTS_HINT, headless._build_prompt("go", [], True))
         self.assertNotIn(headless.NO_SUBAGENTS_HINT, headless._build_prompt("go", []))

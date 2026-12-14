@@ -203,3 +203,10 @@ def test_open_question_answered_by_new_entry(env, monkeypatch):
     assert q["question"]["text"] == "Which cost line?"
     assert db.answer(conn, str(q["id"]), {"text": "line 7"}, "reviewer") == "delivered"
     assert db.open_question(conn, "tickets", "T1") is None
+
+
+def test_quiet_done_is_done_without_a_notification():
+    nxt = runner.decide({"outcome": "done", "reason": "nothing_to_report"}, 1, runner.DEFAULT_SETTINGS)
+    assert (nxt["state"], nxt["notify"]) == ("done", False)
+    nxt = runner.decide({"outcome": "done", "reason": "model_reported"}, 1, runner.DEFAULT_SETTINGS)
+    assert (nxt["state"], nxt["notify"]) == ("done", True)

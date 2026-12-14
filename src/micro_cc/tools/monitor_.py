@@ -281,9 +281,10 @@ def poll_checkpoints(caller_project_dir: str, cache: dict) -> list[dict]:
 
 
 def _run_usage(msgs: list, entry: dict, tokens: dict | None) -> str:
-    """"N tokens · N tool uses · 3m12s" for the child's latest run (it starts at the prompt carrying STATUS_INSTRUCTIONS)."""
+    """"N tokens · N tool uses · 3m12s" for the child's latest run (it starts at its last plain-text prompt: not a
+    <system-reminder>, wake card or mail)."""
     start = max((i for i, m in enumerate(msgs) if m.get("role") == "user" and isinstance(m.get("content"), str)
-                 and status_marker.STATUS_INSTRUCTIONS in m["content"]), default=0)
+                 and not m["content"].lstrip().startswith(("<", "[incoming from"))), default=0)
     uses = sum(1 for m in msgs[start:] if m.get("role") == "assistant" and isinstance(m.get("content"), list)
                for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_use")
     parts = [f"{_tokens_used(tokens):,} tokens"] if _tokens_used(tokens) else []

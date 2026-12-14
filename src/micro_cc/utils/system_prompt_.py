@@ -10,6 +10,7 @@ _LABELS = {
     "date": "Date",
     "orchestration": "Orchestration",
     "fences": "Drawn fences",
+    "status": "Finishing this run",
     "skills": "Skills",
     "claude_md": "Project instructions (CLAUDE.md)",
     "memory": "Long-term memory index",

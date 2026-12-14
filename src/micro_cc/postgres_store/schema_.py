@@ -25,6 +25,8 @@ def _ensure_sessions_table(conn) -> None:
         cur.execute(
             "ALTER TABLE micro_cc_sessions ADD COLUMN IF NOT EXISTS tokens JSONB"
         )
+        # The running tool batch (inflight.jsonl's copy); NULL = none. Nullable, so existing sessions need nothing.
+        cur.execute("ALTER TABLE micro_cc_sessions ADD COLUMN IF NOT EXISTS inflight JSONB")
     _sessions_table_ready = True
 
 

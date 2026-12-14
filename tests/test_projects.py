@@ -5,6 +5,8 @@ Plain script, no pytest needed — run directly:
 Exit 0 = all held. Uses a fake HOME; never touches the real ~/.micro-cc.
 """
 
+import builtins
+import contextlib
 import io
 import os
 import shutil
@@ -21,6 +23,17 @@ from micro_cc.utils import projects_  # noqa: E402
 class _Tty(io.StringIO):
     def isatty(self):
         return True
+
+
+@contextlib.contextmanager
+def _printing():
+    """The real print for the call: importing start_live_tui_ (any test of the TUI does) mutes builtins.print process-wide."""
+    mod = sys.modules.get("micro_cc.start_live_tui_")
+    muted, builtins.print = builtins.print, getattr(mod, "_real_print", builtins.print)
+    try:
+        yield
+    finally:
+        builtins.print = muted
 
 
 def _fail(msg):
@@ -51,7 +64,8 @@ def _pick(stdin_text: str, cwd: str) -> tuple[str, str]:
     sys.stdin, sys.stdout = _Tty(stdin_text), _Tty()
     os.chdir(cwd)
     try:
-        got = projects_.resolve_launch_dir(None)
+        with _printing():
+            got = projects_.resolve_launch_dir(None)
         screen = sys.stdout.getvalue()
     finally:
         sys.stdin, sys.stdout = old[0], old[1]
@@ -68,7 +82,8 @@ def _arrows(keys: bytes, cwd: str) -> str:
     sys.stdin, sys.stdout = os.fdopen(os.dup(slave), "r"), os.fdopen(os.dup(slave), "w")
     os.chdir(cwd)
     try:
-        return projects_.resolve_launch_dir(None)
+        with _printing():
+            return projects_.resolve_launch_dir(None)
     finally:
         sys.stdin.close(), sys.stdout.close()
         sys.stdin, sys.stdout = old[0], old[1]

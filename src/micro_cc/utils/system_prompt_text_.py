@@ -6,7 +6,7 @@ import datetime
 from pathlib import Path
 
 from micro_cc.skills.skill_loader import get_skill_summary
-from micro_cc.utils import memory_store_
+from micro_cc.utils import memory_store_, status_marker
 from micro_cc.utils.claude_md_loader import load_claude_md_file
 from micro_cc.models.client import CACHE_CONTROL
 
@@ -53,11 +53,12 @@ def memory_manifest(project_dir: str) -> str | None:
 
 
 def sections(project_dir: str, surface: str) -> dict:
-    """The volatile parts of the prompt as of now: {date, orchestration, fences, skills, claude_md, memory}, empty ones left out."""
+    """The volatile parts of the prompt as of now: {date, orchestration, fences, status, skills, claude_md, memory}, empty ones left out."""
     return {name: text for name, text in {
         "date": datetime.datetime.now().strftime("%B %d, %Y"),
         "orchestration": ORCHESTRATION if surface == "tui" else "",
         "fences": FENCES if surface == "tui" else "",
+        "status": status_marker.STATUS_INSTRUCTIONS if surface == "headless" else "",  # how a headless run must end
         "skills": get_skill_summary(project_dir),
         "claude_md": load_claude_md_file(project_dir),
         "memory": memory_manifest(project_dir),
@@ -69,10 +70,11 @@ def render(s: dict, project_dir: str) -> list:
     breakpoint, byte-identical across a call's iterations)."""
     claude_md_section = f"\n\n<project-instructions>\n{s['claude_md']}\n</project-instructions>" if s.get("claude_md") else ""
     fences_section = f"\n## Drawn fences\n{s['fences']}\n" if s.get("fences") else ""
+    status_section = f"\n## Finishing this run\n{s['status']}\n" if s.get("status") else ""
     package_dir = PACKAGE_DIR
     system_prompt_msg = {
         "role": "system",
-        "content": f"""You are micro cognitive compute - a CLI assistant. You have full system access and thus using code you can achieve any task.
+        "content": f"""You are microcc - a CLI agent developed by George Salapa. You have full system access and thus using code you can achieve any task.
 
 ## Environment
 - You are running LOCALLY on the user's machine (on the metal), NOT a remote server
@@ -88,6 +90,7 @@ browser, computer_use, message_session_ (message other live micro-cc sessions), 
 picture or a live animation in the terminal), schedule_ (wake yourself at a time, or when a poll finds new items), etc.
 {s.get("orchestration", "")}
 {fences_section}
+{status_section}
 {s.get("skills", "")}
 {claude_md_section}
 

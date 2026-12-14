@@ -30,7 +30,6 @@ def _build_prompt(prompt: str, files: list, no_subagents: bool = False) -> str:
     parts.append(prompt)
     if no_subagents:
         parts.append(NO_SUBAGENTS_HINT)
-    parts.append(status_marker.STATUS_INSTRUCTIONS)
     return "\n\n".join(parts)
 
 
@@ -484,8 +483,10 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     if isinstance(final_content, str) and final_content.strip():
         status, summary, body = status_marker.parse(final_content)
         outcome = {"DONE": "done", "NEEDS_INPUT": "needs_input", "FAILED": "failed"}.get(status, "unknown")
-        return {"status": status, "summary": summary, "body": body,
-                **_why(outcome, "model_reported" if outcome != "unknown" else "no_status_line", "model")}
+        last = list(status_marker._STATUS_RE.finditer(final_content))
+        quiet = bool(last) and last[-1].group(1).upper() == "DONE_QUIET"  # done, and nobody needs to hear about it
+        reason = "nothing_to_report" if quiet else "model_reported" if outcome != "unknown" else "no_status_line"
+        return {"status": status, "summary": summary, "body": body, **_why(outcome, reason, "model")}
 
     return {"status": "FAILED", "summary": "no final response", "body": "", **_why("failed", "no_final_response")}
 

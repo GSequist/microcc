@@ -37,7 +37,7 @@ from micro_cc.tools.search_tool_ import (
 )
 from micro_cc.tools.mcp_client_ import resolve_mcp_tools, call_mcp_tool
 from micro_cc.tools.memory_review_ import review_memory
-from micro_cc.utils.msg_store_ import load_summary, load_checkpoint, compact_checkpoint, store_msgs, inflight_path
+from micro_cc.utils.msg_store_ import load_summary, load_checkpoint, compact_checkpoint, store_msgs, note_inflight, clear_inflight
 from micro_cc.utils.tokenization_simple import token_cutter, token_stats, save_token_stats, detect_cache_miss, record_prompt_segments
 from micro_cc.models.providers import active_provider
 from micro_cc.utils.tool_safety_ import READ_ONLY_TOOLS, read_only_by_input
@@ -183,8 +183,6 @@ async def claude_loop(
 
     mcp_catalog = get_effective_mcp_catalog(project_dir)
 
-    # The running tool batch on disk: what started and what finished survives a kill -9 (load_msgs reads it back).
-    sidecar = inflight_path(project_dir)
     default_tools = [
         bash_,
         read_, write_, edit_, glob_, grep_,
@@ -253,7 +251,7 @@ async def claude_loop(
     # The query is durable before any model call: a crash mid-call leaves it for /resume.
     store_msgs(project_dir, msgs)
     # A sidecar left by a crash was folded into msgs by load_msgs's repair and is now stored: it is spent.
-    sidecar.unlink(missing_ok=True)
+    clear_inflight(project_dir)
     _last_shown_manifest = sections.get("memory")
     reprompts = 0  # consecutive empty turns
 
@@ -521,12 +519,8 @@ async def claude_loop(
                             c["result"], c["run"], c["done"], denied = DENIED_MSG, False, True, True
 
 
-                def _note(rec):
-                    try:
-                        with open(sidecar, "a") as f:
-                            f.write(json.dumps(rec) + "\n")
-                    except OSError:
-                        pass  # disk full: the sidecar is a crash record, the tool still runs and its result is stored
+                # The running batch on disk (and in Postgres): what started and finished survives a kill -9.
+                _note = lambda rec: note_inflight(project_dir, rec)
 
                 async def _run_and_record(c):
                     # Tool hooks (~/.micro-cc/hooks): may change the args, or answer the call so it never runs.
@@ -701,6 +695,6 @@ async def claude_loop(
                 msgs.append({"role": "user", "content": _unanswered_results(pending)})
                 store_msgs(project_dir, msgs)
             # After the store: until the results row is on disk the sidecar is the only record of the batch.
-            sidecar.unlink(missing_ok=True)
+            clear_inflight(project_dir)
 
     yield {"type": "done"}

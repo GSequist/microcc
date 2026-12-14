@@ -56,7 +56,8 @@ def decide(result: Result, attempts: int, settings: Settings) -> Next:
     reason, outcome = result["reason"], result["outcome"]
     exhausted = attempts >= settings["max_attempts"]
     if outcome == "done":
-        return Next(state="done", next_mode="prompt", retry_in_s=None, notify=True)
+        # STATUS: DONE_QUIET -> reason nothing_to_report: the agent checked and found nothing worth a message.
+        return Next(state="done", next_mode="prompt", retry_in_s=None, notify=reason != "nothing_to_report")
     if outcome == "needs_input":
         return Next(state="waiting", next_mode="answer", retry_in_s=None, notify=True)
     if reason == "busy":  # another process holds this conversation: not a failure, try again soon

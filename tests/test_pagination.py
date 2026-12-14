@@ -351,6 +351,23 @@ class PostgresPagingTests(PagingTests):
         self.assertEqual(pg_store_.load_checkpoint_log(self.pd), msg_store_._local_checkpoints(self.pd)[0])
         msg_store_.release_writer(self.pd)
 
+    def test_a_batch_cut_off_on_one_machine_keeps_its_results_on_the_next(self):
+        import shutil
+        calls = [{"type": "tool_use", "id": t, "name": "bash_", "input": {"command": "x"}} for t in ("t1", "t2")]
+        store_msgs(self.pd, [{"role": "user", "content": "go"}, {"role": "assistant", "content": calls}])
+        msg_store_.note_inflight(self.pd, {"id": "t1", "started": True})
+        msg_store_.note_inflight(self.pd, {"id": "t1", "result": "real output"})
+        msg_store_.note_inflight(self.pd, {"id": "t2", "started": True})
+        msg_store_.release_writer(self.pd)
+        shutil.rmtree(_get_storage_dir(self.pd))  # that machine is gone: only the Postgres copy is left
+        msg_store_.claim_writer(self.pd)
+        results = {b["tool_use_id"]: json.dumps(b["content"]) for m in load_msgs(self.pd) if isinstance(m["content"], list)
+                   for b in m["content"] if b.get("type") == "tool_result"}
+        self.assertIn("real output", results["t1"])
+        self.assertIn("interrupted", results["t2"].lower())
+        msg_store_.clear_inflight(self.pd)
+        self.assertEqual(pg_store_.load_inflight(msg_store_._replicas[self.pd], self.pd), {})
+
     def wipe(self):
         with pg_store_._connect() as conn:
             for table in ("micro_cc_checkpoints", "micro_cc_messages", "micro_cc_sessions"):

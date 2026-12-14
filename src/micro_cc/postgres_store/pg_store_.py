@@ -164,6 +164,21 @@ def set_checkpoints(project_dir: str, log: list, current: dict | None) -> None:
                     (json.dumps(current) if current else None, phash))
 
 
+def set_inflight(conn, project_dir: str, calls: dict | None) -> None:
+    """The running tool batch {id: {started, result?}}, or None once its results row is stored."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE micro_cc_sessions SET inflight = %s WHERE project_hash = %s",
+                    (json.dumps(calls) if calls else None, project_hash(project_dir)))
+
+
+def load_inflight(conn, project_dir: str) -> dict:
+    """The batch a crash left on another machine; {} when none (and for sessions stored before the column)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT inflight FROM micro_cc_sessions WHERE project_hash = %s", (project_hash(project_dir),))
+        row = cur.fetchone()
+    return row[0] if row and row[0] else {}
+
+
 def load_token_stats(project_dir: str) -> dict | None:
     """Token stats dict or None; the Postgres twin of tokenization_simple's tokens.json."""
     phash = project_hash(project_dir)
