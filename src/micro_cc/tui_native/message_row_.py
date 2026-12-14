@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.text import Text
 
 from micro_cc import mods_
-from micro_cc.tui_native.md_render_ import render_md, rich_theme
+from micro_cc.tui_native.md_render_ import render_md, rich_theme, safe_boundary
 from micro_cc.utils import process_notice_, subagent_notice_, theme_store_
 from micro_cc.tui_native.theme_ import _mix
 from micro_cc.tui_native.text_ import _hex_fg
@@ -142,13 +142,13 @@ class StreamingRow:
 
     def _md_lines(self, text: str, width: int) -> list[str]:
         dim = self._mode == "thinking"
-        boundary = text.rfind("\n\n")
+        boundary = safe_boundary(text)  # never inside a fenced block
         if boundary <= 0:
-            return _render_to_lines(render_md(text, dim=dim), width)
+            return _render_to_lines(render_md(text, dim=dim, fences=not dim), width)
         if boundary != self._stable_len or width != self._stable_width:
-            self._stable_lines = _render_to_lines(render_md(text[:boundary], dim=dim), width)
+            self._stable_lines = _render_to_lines(render_md(text[:boundary], dim=dim, fences=not dim), width)
             self._stable_len, self._stable_width = boundary, width
-        return self._stable_lines + _render_to_lines(render_md(text[boundary:], dim=dim), width)
+        return self._stable_lines + _render_to_lines(render_md(text[boundary:], dim=dim, fences=not dim), width)
 
     def render(self, width: int) -> list[str]:
         if self._cached_width == width and self._cached_lines is not None:

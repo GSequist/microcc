@@ -91,7 +91,7 @@ def _user_queued(msg, r):
 
 
 def _text(msg, r):
-    return render_md(msg["content"])
+    return render_md(msg["content"], fences=True)
 
 
 def _thinking(msg, r):
