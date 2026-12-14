@@ -22,4 +22,4 @@ These are defaults, not rules. Break them when the content or the user's brief c
 - Diagrams: label directly on the shape, thin lines, one highlighted element.
 - Output: self-contained `.html`/`.svg` (inline CSS, no external assets), or `.png`/`.pdf` for static pieces. Render and look at it before handing over.
 - Open every `.html` result for the user as the last step: `open "$FILE"` (macOS) or `wslview "$FILE"` (WSL).
-- For decks use `pptx`; for pointer-reactive line figures use `hairline`.
+- For decks use `pptx`.

@@ -1,6 +1,6 @@
 ---
 name: pptx
-description: "Use any time a .pptx deck is being created: pitch decks, proposals, consulting-style decks, from scratch OR on a user-supplied template (.pptx/.potx, 'use our template', 'on brand', 'corporate master'). Trigger on 'deck', 'slides', 'presentation' or a .pptx/.potx filename. Also covers post-build edits (notes, reorder, clone, footers, layout rebind) via paper-pptx."
+description: "Use whenever a .pptx deck is created or edited (pitch decks, proposals, consulting decks), from scratch or on a user template (.pptx/.potx, 'on brand'). Trigger on 'deck', 'slides', 'presentation' or a .pptx/.potx filename."
 ---
 
 # PPTX Skill

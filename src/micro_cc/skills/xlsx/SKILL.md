@@ -1,6 +1,6 @@
 ---
 name: xlsx
-description: "Comprehensive spreadsheet creation, editing, and analysis with support for formulas, formatting, data analysis, and visualization. Use when working with spreadsheets (.xlsx, .xlsm, .csv, .tsv) for: (1) Creating new spreadsheets with formulas and formatting, (2) Reading or analyzing data, (3) Modifying existing spreadsheets while preserving formulas, or (4) Data analysis and visualization"
+description: "Create, edit or analyze spreadsheets (.xlsx, .xlsm, .csv, .tsv): formulas, formatting, data analysis, charts; preserves existing formulas."
 ---
 
 # Requirements for Outputs

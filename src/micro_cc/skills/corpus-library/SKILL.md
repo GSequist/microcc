@@ -1,6 +1,6 @@
 ---
 name: corpus-library
-description: "Build a categorized folder-tree library (wiki) from a large corpus of mixed documents (pdf, docx, xlsx, emails, images...). Use when the user says 'here is a folder with N documents, wiki them / organize them / create a library'. Creates a self-describing, resumable library whose README.md tells any later session how to traverse and maintain it. For maintaining an EXISTING library, open its README.md instead of this skill."
+description: "Build a categorized folder-tree library (wiki) from a large mixed-document corpus (pdf, docx, xlsx, emails, images). Use when told 'wiki these N documents / organize them / create a library'. To maintain an existing library, open its README.md instead."
 ---
 
 # Corpus library

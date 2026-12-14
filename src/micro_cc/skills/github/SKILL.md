@@ -1,6 +1,6 @@
 ---
 name: github
-description: "Research public GitHub repositories — browse files, read code, search repos, view commits, issues, and PRs. No auth needed. Use when you need to explore any public repo's actual source code, not just documentation."
+description: "Research public GitHub repos without auth: browse files, read code, search repos, view commits, issues and PRs. Use to read a repo's actual source, not just its docs."
 ---
 
 # GitHub Public Repository Research

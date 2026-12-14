@@ -14,9 +14,6 @@ Portions of micro-cc derive from the following projects.
 ## painted-video renderer
 `src/micro_cc/skills/painted-video/` — see `LICENSE-lib` in that folder.
 
-## hairline
-`src/micro_cc/skills/hairline/` is adapted from the `hairline` skill and the `@lucasmarkes/hairline` engine by Lucas Marques (https://github.com/lucasmarkes/hairline, MIT; see `LICENSE-lib` in that folder). `kernel.js`, `bench.html`, `look.mjs`, the ten rules and the `terrain` and `riffle` examples are his. micro-cc adds `free.js` (free-form drawing layer), `stamp.mjs`, the `contour` example, and the changes to `build.mjs`, `validate.mjs` and the skill prose that let figures leave the isometric style.
-
 ---
 
 MIT License terms for the Microsoft projects above:

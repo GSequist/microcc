@@ -272,8 +272,9 @@ async def search_tools(
 
     action="add" — load the named tools/MCPs. Pass one or more names,
         comma-separated, exactly as they appear in the discover listing. The
-        result contains each tool's schema as text; call the tool with
-        use_tool_(name, args) matching that schema.
+        result contains each tool's schema as text. Added tools are not in
+        your tool list: call each one with use_tool_(name, args) matching
+        that schema.
 
     Args:
         action: "discover" or "add".

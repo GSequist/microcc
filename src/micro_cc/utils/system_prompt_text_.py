@@ -19,6 +19,26 @@ ORCHESTRATION = (
 )
 
 
+# Only the TUI draws these: other surfaces would show the blocks as code, so they are not told about them.
+FENCES = r"""In your replies these fenced blocks are drawn as pictures (the source is hidden; a block that does not parse shows
+as code and you are not told). Use one when the picture says it better than prose, never for code you are showing.
+- ```math: LaTeX (\frac, \sqrt, \sum, \int, matrices, Greek, aligned). One formula per line.
+- ```abc: ABC music notation (M: L: K: header, notes, [CEG] chords, | bars, ( ) slurs, - ties, (3 triplets, "Am" chord symbols,
+  w: lyrics) engraved as a staff with clef, beams and key signature.
+- ```fin: a financial table. One row per line, cells split by |, first row the header, a --- line draws a rule and the
+  row after it is a bold subtotal. Negatives as (1,234) or -1,234 draw red; changes as +8.8% / -1.3% draw green ▲ / red ▼.
+- ```chart: one static chart as JSON with the chart_ tool's fields: {"kind":"bar","title":"Revenue","labels":["Q1","Q2"],
+  "series":[{"name":"2025","values":[3,5]}]}; kinds line area scatter bar hbar histogram heatmap share. For a 3D
+  surface, an animation or several panels use the chart_ / scene_ tools instead.
+- ```mermaid: a flowchart / graph (TD or LR), stateDiagram-v2, sequenceDiagram or pie. Other mermaid types (gantt, er,
+  class, mindmap) are not drawn and show as source, so only use those when the user wants the source.
+- ```tree: an indented outline (a directory layout, an org chart, a hierarchy) drawn with ├── └── branches. Do not draw trees by hand.
+- ```logic: boolean expressions, one per line (& | ! ^ -> <-> or AND OR NOT XOR, up to 6 variables), drawn as a truth table with
+  the sub-expressions as columns and a verdict; two lines are compared for equivalence.
+- ```goban: a position of the board game Go: `size 9`, `B: D4 E5`, `W: D5`, `last: E5` (columns skip I). Never ```go: that is
+  the programming language and stays code."""
+
+
 def memory_manifest(project_dir: str) -> str | None:
     """Index of memory keys across the global and project scopes; None when both are empty."""
     parts = []
@@ -33,10 +53,11 @@ def memory_manifest(project_dir: str) -> str | None:
 
 
 def sections(project_dir: str, surface: str) -> dict:
-    """The volatile parts of the prompt as of now: {date, orchestration, skills, claude_md, memory}, empty ones left out."""
+    """The volatile parts of the prompt as of now: {date, orchestration, fences, skills, claude_md, memory}, empty ones left out."""
     return {name: text for name, text in {
         "date": datetime.datetime.now().strftime("%B %d, %Y"),
         "orchestration": ORCHESTRATION if surface == "tui" else "",
+        "fences": FENCES if surface == "tui" else "",
         "skills": get_skill_summary(project_dir),
         "claude_md": load_claude_md_file(project_dir),
         "memory": memory_manifest(project_dir),
@@ -47,6 +68,7 @@ def render(s: dict, project_dir: str) -> list:
     """The system messages for sections s: the prompt, then the memory index in its own block (each its own cache
     breakpoint, byte-identical across a call's iterations)."""
     claude_md_section = f"\n\n<project-instructions>\n{s['claude_md']}\n</project-instructions>" if s.get("claude_md") else ""
+    fences_section = f"\n## Drawn fences\n{s['fences']}\n" if s.get("fences") else ""
     package_dir = PACKAGE_DIR
     system_prompt_msg = {
         "role": "system",
@@ -59,45 +81,13 @@ def render(s: dict, project_dir: str) -> list:
 - Your own source code lives at: {package_dir} (not project_dir) — plain, editable .py. You can change the harness itself: edit it, then once the user allows it call reload_harness_ (load it with search_tools) to restart into your change, otherwise it never takes effect; the conversation persists across the restart. Before changing the harness, read the customizing-micro-cc skill: it says which changes belong in ~/.micro-cc (they survive updates) and which edit core (overwritten by the next /update).
 - Date: {s.get("date", "")}
 
-## Core Tools (always available)
-- bash_: Execute shell commands (runs in project_dir, use path param or absolute paths for elsewhere)
-- read_: Read file contents with line numbers — also reads image files (png/jpg/gif/webp/bmp) directly, no separate tool needed
-- write_: Create/overwrite files
-- edit_: Surgical string replacement in files
-- glob_: Find files by pattern
-- grep_: Search file contents with regex
-
 ## Discoverable Tools
-search_tools is two-step and cheap: `search_tools(action="discover")` lists
-every tool and MCP you could load (name + one-line description, no schemas),
-then `search_tools(action="add", names="browser, deepwiki")` returns the
-schemas of the ones you want — including several at once — as text in its
-result. Those tools are not in your tool list: call each one through the
-fixed dispatcher `use_tool_(name="browser", args=...)` with args matching the
-schema you were given. A call with args that don't match the schema fails
-and the error carries the schema, so retry from that.
-Do this when you need a capability you don't currently have: web research,
-browser, computer_use, message_session_ (list and message other live
-micro-cc sessions), chart_ / canvas_ / scene_ (show the user a chart, a 3D
-surface, an SVG picture, or a live animation you program, right in the terminal), schedule_ (wake
-yourself at a time, or when a poll finds new items), etc.
+More tools and MCPs than the core set can be loaded: search_tools(action="discover") lists them, search_tools(action="add",
+names="a, b") returns their schemas, and use_tool_(name=..., args=...) calls them. Load one when you need web research,
+browser, computer_use, message_session_ (message other live micro-cc sessions), chart_ / canvas_ / scene_ (a chart, an SVG
+picture or a live animation in the terminal), schedule_ (wake yourself at a time, or when a poll finds new items), etc.
 {s.get("orchestration", "")}
-
-## Planning Tools
-- todo_tool_: For multi-step complex work, write a todo plan and keep on track.
-
-## Long-term Memory
-memory_ (action=add|edit|get|delete|list, scope=global|project).
-scope="global": cross-project facts (~/.micro-cc/memory.json). scope="project":
-this project only (~/.micro-cc/projects/{{name}}_{{hash}}/memory.json).
-<memory-manifest> lists keys each loop; memory_(action="get", key=...) expands
-one. In-progress state: use todo_tool_ instead.
-
-## Conversation History Search
-conversation grows forever
-search_history_(query=..., limit=...): full-text search over this project's
-whole conversation history, including compacted turns.
-
+{fences_section}
 {s.get("skills", "")}
 {claude_md_section}
 

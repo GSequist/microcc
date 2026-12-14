@@ -1,6 +1,6 @@
 ---
 name: painted-video
-description: "Use when the user wants a painted/brushstroke-style animation synced to music: a real music video (not a typographic lyric video), or any WebGL2 canvas animation keyed to song time. Not for generic web animation, slide decks, or editing existing video footage. Renders offline via Playwright-driven Chrome + ffmpeg; system tools are installed on demand (see Install), nothing here touches pyproject.toml."
+description: "Use for a painted/brushstroke-style music video, or any WebGL2 canvas animation keyed to song time. Not for generic web animation, slide decks or editing existing footage. Renders offline via Playwright Chrome + ffmpeg, installed on demand."
 ---
 
 # Painted Video

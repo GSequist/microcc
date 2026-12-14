@@ -10,8 +10,10 @@ async def memory_(
     scope: Literal["global", "project"] = "global",
     project_dir: str = "",
 ) -> str:
-    """Manage long-term keyed memory. scope="global": all projects
-    (~/.micro-cc/memory.json). scope="project": this project only.
+    """Manage long-term keyed memory that outlives the conversation; a key + description index is in your context every
+    turn, and action="get" expands one entry. scope="global": cross-project facts (~/.micro-cc/memory.json).
+    scope="project": this project only (~/.micro-cc/projects/{name}_{hash}/memory.json). Not for in-progress state:
+    use todo_tool_.
 
     Args:
         action: add|edit|get|delete|list.

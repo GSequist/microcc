@@ -9,6 +9,7 @@ PATCH_KEY = "_system_patch"  # on a hidden reminder message: changed sections, N
 _LABELS = {
     "date": "Date",
     "orchestration": "Orchestration",
+    "fences": "Drawn fences",
     "skills": "Skills",
     "claude_md": "Project instructions (CLAUDE.md)",
     "memory": "Long-term memory index",

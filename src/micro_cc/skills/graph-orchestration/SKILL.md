@@ -1,6 +1,6 @@
 ---
 name: graph-orchestration
-description: Reference for subagent orchestration — how spawning headless subagents (bash_ + microcc-headless), the ambient tracked-subagent status line, checkpoint wakeups (DONE/FAILED/PAUSED/NEEDS_INPUT), and message_session_ coordination between subagents actually work. re-read THIS skill any time during an orchestration (especially right after a checkpoint wakeup) to reload the full mechanism.
+description: "Mechanism of subagent orchestration: spawning headless subagents (bash_ + microcc-headless), the status line, checkpoint wakeups (DONE/FAILED/PAUSED/NEEDS_INPUT), message_session_. Re-read it during any orchestration, especially after a wakeup."
 ---
 
 Orchestrate headless subagents (microcc-headless) toward a larger goal. There is no graph format: design
