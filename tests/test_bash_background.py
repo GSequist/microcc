@@ -1,4 +1,4 @@
-"""bash_ background jobs: run_in_background, promotion of a slow command, explicit timeout still kills.
+"""bash_ background jobs: run_in_background, promotion of a slow command (also one with a long explicit timeout, killed at it), a short timeout still kills.
 
 Run directly:  python tests/test_bash_background.py
 Temp HOME and project dir, real shell; no network.
@@ -53,6 +53,14 @@ class BashBackgroundTests(unittest.IsolatedAsyncioTestCase):
         out = await bash_tool.bash_("sleep 5", "job", project_dir=self.pd, timeout=1)
         self.assertEqual(out, "[Command timed out after 1s]")
         self.assertEqual(bash_tool.list_background_processes(), [])
+
+    async def test_long_explicit_timeout_still_returns_at_promotion_then_kills(self):
+        with patch.object(bash_tool, "PROMOTE_AFTER_S", 0.3):
+            out = await asyncio.wait_for(bash_tool.bash_("for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; done", "loop",
+                                                         project_dir=self.pd, timeout=1), 2)
+            self.assertIn("moved to the background as PID", out)
+            self.assertIn("killed at the 1s timeout", out)
+            await self.finished()
 
     async def test_background_job_does_not_move_the_session_cwd(self):
         sub = os.path.join(self.pd, "sub")

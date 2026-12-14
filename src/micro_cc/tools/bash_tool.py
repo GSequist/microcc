@@ -462,7 +462,7 @@ async def bash_(
         command: The bash command to execute
         description: What this does, in plain words for a non-technical user who may have to approve it (5-12 words, e.g. "Convert the report to PDF")
         path: Working directory (default: last cwd for this project, initially project_dir); relative paths resolve to project_dir
-        timeout: Kill the command after this many seconds instead of moving it to the background
+        timeout: Kill the command after this many seconds; past 30s it still moves to the background first
         run_in_background: Start it in the background and return its PID at once
     """
     if platform.system() == "Windows":
@@ -537,7 +537,8 @@ async def bash_(
         stderr_task = asyncio.ensure_future(_drain_loop(proc.stderr, stderr_chunks))
 
         # Polled, not run_in_executor(proc.wait): a promoted job that never exits would hold a pool thread forever.
-        deadline = time.monotonic() + (timeout or PROMOTE_AFTER_S)
+        # The call never holds the loop past PROMOTE_AFTER_S; a longer explicit timeout becomes a kill timer.
+        deadline = time.monotonic() + min(timeout or PROMOTE_AFTER_S, PROMOTE_AFTER_S)
         try:
             while proc.poll() is None:
                 if time.monotonic() >= deadline:
@@ -546,7 +547,7 @@ async def bash_(
         except asyncio.TimeoutError:
             await _cancel(stdout_task)
             await _cancel(stderr_task)
-            if timeout:  # an explicit limit means kill
+            if timeout and timeout <= PROMOTE_AFTER_S:  # a short explicit limit means kill
                 _kill_tree(proc)
                 return f"[Command timed out after {timeout}s]"
             # Promote: output so far goes to the log, the live pipes keep draining into it.
@@ -556,9 +557,12 @@ async def bash_(
             _output_drain_tasks[proc.pid] = tuple(asyncio.ensure_future(_drain_to_file(pipe, out_path))
                                                   for pipe in (proc.stdout, proc.stderr))
             _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True)
+            if timeout:
+                asyncio.get_running_loop().call_later(timeout - PROMOTE_AFTER_S, kill_background_process, proc.pid)
             tail = so_far.strip()[-1500:]
             return (f"Still running after {PROMOTE_AFTER_S}s, so it moved to the background as PID {proc.pid} "
                     f"(log: {out_path}). " + note.format(pid=proc.pid)
+                    + (f" It is killed at the {timeout}s timeout." if timeout else "")
                     + (f"\nOutput so far:\n{tail}" if tail else ""))
         except asyncio.CancelledError:
             _kill_tree(proc)
