@@ -41,9 +41,7 @@ _background_procs: dict[int, dict] = {}
 # Persistent pipe drains for survivors, keyed by pgid; cancelled once the group exits.
 _output_drain_tasks: dict[int, tuple] = {}
 
-PROMOTE_AFTER_S = 30  # a command still running after this moves to the background
-# A leading `sleep N` (N >= 2), alone or before && ; || or a newline: a poll that holds the turn.
-_LEADING_SLEEP_RE = re.compile(r"\s*sleep\s+(\d+)\s*(?:$|&&|;|\|\||\n)(.*)", re.S)
+PROMOTE_AFTER_S = 30  # a command with no explicit timeout still running after this moves to the background
 
 # Cached aliases/functions from an interactive shell, sourced into bash_ commands.
 _snapshot_path: str | None = None
@@ -458,8 +456,7 @@ async def bash_(
     A command still running after 30s moves to the background on its own: this call returns its PID, log
     path and output so far, and a notice arrives in a later turn when it finishes or looks stuck. Use
     run_in_background=True to start one there at once (a server, a job you know is long). Don't add `&`
-    or poll with sleep (a leading `sleep N` of 2s or more is refused); `monitor_` checks, watches or stops
-    a job. microcc-headless detaches itself: run it plain.
+    or poll with sleep; `monitor_` checks or stops a job. microcc-headless detaches itself: run it plain.
 
     Args:
         command: The bash command to execute
@@ -470,14 +467,6 @@ async def bash_(
     """
     if platform.system() == "Windows":
         return _WINDOWS_MSG
-
-    sleep = None if run_in_background else _LEADING_SLEEP_RE.match(command)
-    if sleep and int(sleep.group(1)) >= 2:
-        rest = sleep.group(2).strip()
-        return (f"Blocked: sleep {sleep.group(1)}" + (f" followed by: {rest[:200]}" if rest else "") + ". "
-                "Nothing needs a sleep to wait: a command past 30s moves to the background and a notice arrives "
-                "when it finishes (run_in_background=True starts it there at once). To act on new log lines, use "
-                "monitor_(action='watch'); to come back later, schedule_. Keep a real delay (pacing) under 2s.")
 
     max_output_chars = 60000
 

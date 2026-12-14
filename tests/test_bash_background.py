@@ -50,7 +50,7 @@ class BashBackgroundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(log).read_text().split(), ["early", "late"])
 
     async def test_explicit_timeout_still_kills(self):
-        out = await bash_tool.bash_("echo go; sleep 5", "job", project_dir=self.pd, timeout=1)
+        out = await bash_tool.bash_("sleep 5", "job", project_dir=self.pd, timeout=1)
         self.assertEqual(out, "[Command timed out after 1s]")
         self.assertEqual(bash_tool.list_background_processes(), [])
 
@@ -61,16 +61,6 @@ class BashBackgroundTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("moved to the background as PID", out)
             self.assertIn("killed at the 1s timeout", out)
             await self.finished()
-
-    async def test_leading_sleep_is_refused_but_short_or_embedded_sleep_runs(self):
-        for cmd in ("sleep 60", "sleep 30 && tail -5 build.log", "sleep 10; ls", "  sleep 5\nls"):
-            out = await asyncio.wait_for(bash_tool.bash_(cmd, "wait", project_dir=self.pd), 1)
-            self.assertTrue(out.startswith("Blocked: sleep"), (cmd, out))
-        self.assertIn("followed by: tail -5 build.log", await bash_tool.bash_("sleep 30 && tail -5 build.log", "w", project_dir=self.pd))
-        self.assertEqual(await bash_tool.bash_("sleep 1 && echo ok", "w", project_dir=self.pd), "ok")
-        self.assertEqual(await bash_tool.bash_("echo a; sleep 0 ; echo b", "w", project_dir=self.pd), "a\nb")
-        out = await bash_tool.bash_("sleep 5 && echo bg", "w", project_dir=self.pd, run_in_background=True)
-        self.assertIn("Started in the background", out)
 
     async def test_background_job_does_not_move_the_session_cwd(self):
         sub = os.path.join(self.pd, "sub")
