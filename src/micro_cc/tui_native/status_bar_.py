@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import time
 
 from micro_cc import mods_
 from micro_cc.tui_native.glyphs_ import glyph
@@ -74,7 +75,7 @@ def refresh_status(app):
 
 async def update_status_bar(app):
     # Skip while question is active; question_ui_.hide will restore.
-    if app._input_mode == "question_asked":
+    if app._input_mode == "question_asked" or time.monotonic() < getattr(app, "_flash_until", 0.0):
         return
     # load_checkpoint() returns None until compaction runs; use app._last_checkpoint_index.
     checkpoint = load_checkpoint(app._project_dir)
@@ -95,6 +96,7 @@ def flash_status(app, text: str, seconds: float = 3.0):
     """Show a transient message in the status bar, then restore it."""
     app.statusbar.update(text)
     app.request_render()
+    app._flash_until = time.monotonic() + seconds - 0.1  # refreshes before this leave the flash up so it can be read
     if app._flash_status_timer_task is not None:
         app._flash_status_timer_task.cancel()
     app._flash_status_timer_task = app._call_later(seconds, app._refresh_status)

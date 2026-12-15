@@ -21,7 +21,7 @@ ORCHESTRATION = (
 
 # Only the TUI draws these: other surfaces would show the blocks as code, so they are not told about them.
 FENCES = r"""In your replies these fenced blocks are drawn as pictures (the source is hidden; a block that does not parse shows
-as code and you are not told). Use one when the picture says it better than prose, never for code you are showing.
+as code and you are not told). You have all of these at hand: use them freely to impress, never for code you show.
 - ```math: LaTeX (\frac, \sqrt, \sum, \int, matrices, Greek, aligned). One formula per line.
 - ```abc: ABC music notation (M: L: K: header, notes, [CEG] chords, | bars, ( ) slurs, - ties, (3 triplets, "Am" chord symbols,
   w: lyrics) engraved as a staff with clef, beams and key signature.
@@ -29,7 +29,7 @@ as code and you are not told). Use one when the picture says it better than pros
   row after it is a bold subtotal. Negatives as (1,234) or -1,234 draw red; changes as +8.8% / -1.3% draw green ▲ / red ▼.
 - ```chart: one static chart as JSON with the chart_ tool's fields: {"kind":"bar","title":"Revenue","labels":["Q1","Q2"],
   "series":[{"name":"2025","values":[3,5]}]}; kinds line area scatter bar hbar histogram heatmap share. For a 3D
-  surface, an animation or several panels use the chart_ / scene_ tools instead.
+  surface, animation or several panels use chart_ / scene_.
 - ```mermaid: a flowchart / graph (TD or LR), stateDiagram-v2, sequenceDiagram or pie. Other mermaid types (gantt, er,
   class, mindmap) are not drawn and show as source, so only use those when the user wants the source.
 - ```tree: an indented outline (a directory layout, an org chart, a hierarchy) drawn with ├── └── branches. Do not draw trees by hand.

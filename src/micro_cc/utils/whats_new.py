@@ -6,6 +6,12 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.158": [
+        "Opening microcc in your home folder, a system folder or a new folder shows an arrow-key picker: pick a recent project, browse your folders or make a new project folder (Windows shows C:\\ paths)",
+        "Claude now draws formulas, financial tables, charts, flowcharts, trees, truth tables, sheet music and Go boards as pictures in its replies",
+        "Background process updates show as a one-line card; click it to expand",
+        "The cache-miss warning stays on screen long enough to read",
+    ],
     "0.2.154": [
         "Cheaper long sessions: Claude's prompt cache now lives 1 hour instead of 5 minutes, so coming back after a "
         "coffee or a long read re-reads your conversation from cache (a fraction of the price) instead of paying for all of it again",
