@@ -147,15 +147,33 @@ async def subagent_poll_loop(app) -> None:
         await poll_subagents_tick(app)
 
 async def bgproc_poll_loop(app) -> None:
-    from micro_cc.tools.bash_tool import format_background_status
+    """Every 3s: wake Claude for background news while idle, then refresh the pills. Never dies: one failing tick
+    (a bad tracker file, a render error) used to end the task and with it every later wake of the session."""
+    import traceback
+    from datetime import datetime
+    from micro_cc.tools.bash_tool import format_background_status, wake_turn
+
+    def log(what: str) -> None:
+        try:
+            with open(os.path.expanduser("~/.micro-cc/task_crash.log"), "a") as f:
+                f.write(f"[{datetime.now().isoformat()}] bgproc poll {what} in {app._project_dir}\n{traceback.format_exc()}\n")
+        except OSError:
+            pass
+
     while True:
         await asyncio.sleep(3.0)
-        poll_bgprocs_tick(app)
         # Idle: a finished or stuck job wakes Claude. Mid-turn the loop's own <process-status> reminder carries it.
-        if not app._turn_running():
-            news = format_background_status()
-            if news:
-                await app._inject_incoming_turn(f"<process-status>\n{news}\n</process-status>")
+        try:
+            if not app._turn_running():
+                news = format_background_status()
+                if news:
+                    await app._inject_incoming_turn(wake_turn(news))
+        except Exception:
+            log("wake")
+        try:
+            poll_bgprocs_tick(app)
+        except Exception:
+            log("pills")
 
 async def memory_review_poll_loop(app) -> None:
     while True:

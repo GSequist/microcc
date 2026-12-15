@@ -197,7 +197,7 @@ async def _next_wake(
     only if not subagents); None when nothing is pending. Raises TimeoutError at the deadline."""
     from micro_cc.tools.monitor_ import poll_checkpoints, checkpoint_turn, CHECKPOINT_STATUSES
     from micro_cc.tools.monitor_watch_ import list_watches
-    from micro_cc.tools.bash_tool import format_background_status, list_background_processes
+    from micro_cc.tools.bash_tool import format_background_status, list_background_processes, wake_turn
     from micro_cc.utils.subagent_tracker_ import mark_notified, prune
     while True:
         wake_ev.clear()
@@ -208,7 +208,7 @@ async def _next_wake(
         parts, wake_buf[:] = parts + wake_buf, []
         bg = format_background_status()  # a `cmd &` that finished or looks stuck; each notice shows once
         if bg:
-            parts.append(f"<process-status>\n{bg}\n</process-status>")
+            parts.append(wake_turn(bg))
         mail = peek_mail(project_dir) if subagents else []
         parts += [f"[incoming from {m['from']} #{m['id'][:12]}]\n{m['text']}" for m in mail]
         if parts:

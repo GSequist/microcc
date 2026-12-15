@@ -41,7 +41,7 @@ _background_procs: dict[int, dict] = {}
 # Persistent pipe drains for survivors, keyed by pgid; cancelled once the group exits.
 _output_drain_tasks: dict[int, tuple] = {}
 
-PROMOTE_AFTER_S = 30  # a command with no explicit timeout still running after this moves to the background
+PROMOTE_AFTER_S = 60  # a command with no explicit timeout still running after this moves to the background
 
 # Cached aliases/functions from an interactive shell, sourced into bash_ commands.
 _snapshot_path: str | None = None
@@ -203,12 +203,14 @@ async def _track_survivors(pgid: int, command: str, cwd: str, project_dir: str) 
     return out_path if found else None
 
 
-def _register_background(pid: int, pgid: int, command: str, cwd: str, out_path: Path, notified: bool) -> None:
-    """Track a background job; notified=True when the tool result already told the model about it."""
+def _register_background(pid: int, pgid: int, command: str, cwd: str, out_path: Path, notified: bool,
+                         proc: subprocess.Popen | None = None) -> None:
+    """Track a background job; notified=True when the tool result already told the model about it. proc: bash_'s own
+    child, held so its exit code is ours to read (a dropped Popen gets reaped by subprocess's cleanup instead)."""
     now = time.time()
     _background_procs[pid] = {
         "command": command, "cwd": cwd, "started_at": now, "pgid": pgid, "output_path": str(out_path),
-        "notified": notified, "last_output_size": 0, "last_growth_at": now, "stall_notified": False,
+        "notified": notified, "last_output_size": 0, "last_growth_at": now, "stall_notified": False, "proc": proc,
     }
 
 
@@ -249,18 +251,15 @@ def _check_stall(pid: int, info: dict) -> None:
 def list_background_processes() -> list[dict]:
     """Prune exited processes and return survivors for the UI pill."""
     for pid in list(_background_procs):
-        try:
-            os.waitpid(pid, os.WNOHANG)  # reaps a job bash_ started itself; a `cmd &` grandchild isn't ours
-        except ChildProcessError:
-            pass
+        proc = _background_procs[pid].get("proc")
+        if proc is not None and proc.poll() is not None:  # reaps a job bash_ started itself; a `cmd &` grandchild isn't ours
+            _background_procs[pid]["exit"] = proc.returncode
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             info = _background_procs.pop(pid)
-            _finished_procs.append({
-                "pid": pid, "command": info["command"], "cwd": info["cwd"],
-                "output_path": info["output_path"],
-            })
+            _finished_procs.append({"pid": pid, "command": info["command"], "cwd": info["cwd"],
+                                    "output_path": info["output_path"], "exit": info.get("exit")})
         else:
             _check_stall(pid, _background_procs[pid])
     # Cancel a pgid's drain tasks only once no live pid still uses it.
@@ -309,7 +308,8 @@ def format_background_status() -> str | None:
     lines = []
     if _finished_procs:
         for f in _finished_procs:
-            lines.append(f"  PID {f['pid']} finished: {f['command']}  (cwd={f['cwd']}) — output was captured to {f['output_path']}, read it if you need to check what happened")
+            code = "" if f.get("exit") is None else f"exit {f['exit']}; "
+            lines.append(f"  PID {f['pid']} finished: {f['command']}  (cwd={f['cwd']}) — {code}output was captured to {f['output_path']}, read it if you need to check what happened")
         _finished_procs.clear()
     if _stalled_procs:
         for s in _stalled_procs:
@@ -328,6 +328,12 @@ def format_background_status() -> str | None:
     if not lines:
         return None
     return "Background process update:\n" + "\n".join(lines)
+
+
+def wake_turn(news: str) -> str:
+    """The turn that delivers background news while no turn runs (TUI idle, headless wait): news plus what to do."""
+    return ("<process-status>\nWhile no turn was running, a background job changed. If it is part of a task you were "
+            "working on, continue that task now; otherwise tell the user in a line.\n" + news + "\n</process-status>")
 
 
 def kill_background_process(pid: int) -> bool:
@@ -453,16 +459,17 @@ async def bash_(
 ) -> str:
     """Execute a bash command.
 
-    A command still running after 30s moves to the background on its own: this call returns its PID, log
-    path and output so far, and a notice arrives in a later turn when it finishes or looks stuck. Use
-    run_in_background=True to start one there at once (a server, a job you know is long). Don't add `&`
-    or poll with sleep; `monitor_` checks or stops a job. microcc-headless detaches itself: run it plain.
+    A command still running after 60s moves to the background on its own: this call returns its PID, log
+    path and output so far. You are notified when it finishes (exit code and log path), also after your
+    turn has ended: carry on with other steps, or end your turn and continue when the notice arrives. Don't
+    poll it with sleep or repeated monitor_ checks. run_in_background=True starts one there at once (a
+    server, a long job). Don't add `&`. microcc-headless detaches itself: run it plain.
 
     Args:
         command: The bash command to execute
         description: What this does, in plain words for a non-technical user who may have to approve it (5-12 words, e.g. "Convert the report to PDF")
         path: Working directory (default: last cwd for this project, initially project_dir); relative paths resolve to project_dir
-        timeout: Kill the command after this many seconds; past 30s it still moves to the background first
+        timeout: Kill the command after this many seconds; past 60s it still moves to the background first
         run_in_background: Start it in the background and return its PID at once
     """
     if platform.system() == "Windows":
@@ -508,14 +515,15 @@ async def bash_(
     full_command = "\n".join(script_lines)
 
     env = {**_bash_env(), "TERM": "dumb", "MICROCC_CALLER_PROJECT_DIR": project_dir}
-    note = "A notice arrives in a later turn when it finishes; monitor_ checks it, bash_(\"kill {pid}\") stops it."
+    note = ("You will be notified when it finishes, even after your turn ends: don't poll it. "
+            "monitor_ checks it, bash_(\"kill {pid}\") stops it.")
     try:
         if run_in_background:
             out_path = _bgproc_output_dir(project_dir) / f"bg-{time.time_ns()}.log"
             with open(out_path, "ab") as log:  # the job writes straight to its log: no pipes to drain
                 proc = subprocess.Popen([_SHELL, "-c", full_command], cwd=cwd, stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True)
+            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True, proc=proc)
             return f"Started in the background as PID {proc.pid} (log: {out_path}). " + note.format(pid=proc.pid)
 
         # Popen, not asyncio: a `cmd &` child holding the pipes would stall asyncio's wait().
@@ -556,7 +564,7 @@ async def bash_(
             out_path.write_text(so_far)
             _output_drain_tasks[proc.pid] = tuple(asyncio.ensure_future(_drain_to_file(pipe, out_path))
                                                   for pipe in (proc.stdout, proc.stderr))
-            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True)
+            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True, proc=proc)
             if timeout:
                 asyncio.get_running_loop().call_later(timeout - PROMOTE_AFTER_S, kill_background_process, proc.pid)
             tail = so_far.strip()[-1500:]

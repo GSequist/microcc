@@ -1,4 +1,4 @@
-"""bash_ background jobs: run_in_background, promotion of a slow command (also one with a long explicit timeout, killed at it), a short timeout still kills.
+"""bash_ background jobs: run_in_background, promotion of a slow command (also one with a long explicit timeout, killed at it), a short timeout still kills, the finish notice (exit code) and the idle wake turn.
 
 Run directly:  python tests/test_bash_background.py
 Temp HOME and project dir, real shell; no network.
@@ -68,6 +68,28 @@ class BashBackgroundTests(unittest.IsolatedAsyncioTestCase):
         await bash_tool.bash_(f"cd {sub}; sleep 0.2", "job", project_dir=self.pd, run_in_background=True)
         await self.finished()
         self.assertEqual(await bash_tool.bash_("pwd -P", "where", project_dir=self.pd), os.path.realpath(self.pd))
+
+    async def test_promoted_result_says_it_will_be_notified_not_to_poll(self):
+        with patch.object(bash_tool, "PROMOTE_AFTER_S", 0.2):
+            out = await bash_tool.bash_("sleep 0.6", "job", project_dir=self.pd)
+        self.assertIn("notified when it finishes, even after your turn ends", out)
+        self.assertIn("don't poll", out)
+        await self.finished()
+
+    async def test_finished_notice_carries_the_exit_code(self):
+        with patch.object(bash_tool, "PROMOTE_AFTER_S", 0.2):
+            out = await bash_tool.bash_("echo early; sleep 0.5; exit 3", "job", project_dir=self.pd)
+        pid = out.split("PID ")[1].split(" ")[0]
+        self.assertIn(f"PID {pid} finished: ", note := await self.finished())
+        self.assertIn("exit 3; output was captured to", note)
+
+    def test_idle_wake_turn_says_to_continue_and_still_renders_as_a_card(self):
+        from micro_cc.utils import process_notice_
+        bash_tool._finished_procs[:] = [{"pid": 7, "command": "npm run build", "cwd": "/w", "output_path": "/o/7.log"}]
+        turn = bash_tool.wake_turn(bash_tool.format_background_status())
+        self.assertIn("continue that task now", turn)
+        notes = process_notice_.parse(turn)["notes"]
+        self.assertEqual([n["name"] for n in notes], ["PID 7 finished"])
 
 
 if __name__ == "__main__":
