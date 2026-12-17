@@ -245,9 +245,13 @@ async def rearm(project_dir: str) -> int:
             continue
         if rec.get("expires_at") and rec["expires_at"] <= time.time():
             store.drop(project_dir, "watches", rec["id"])
+            store.note_restart(f"monitor_ watch {rec['id']} ({rec['description']}) ended: it reached its time limit.")
             continue
         await start_watch(rec["command"], rec["description"], project_dir=project_dir, persistent=True,
                           durable=rec.get("durable", False), watch_id=rec["id"], expires_at=rec.get("expires_at"))
+        # The old process died with the old session: the command runs again from the start.
+        store.note_restart(f"monitor_ watch {rec['id']} ({rec['description']}) is running again after the restart; its "
+                           f"command was started fresh: {rec['command'][:120]}")
         n += 1
     return n
 

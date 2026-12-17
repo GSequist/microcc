@@ -276,6 +276,14 @@ async def claude_loop(
         if proc_info:
             status_sections.append(f"<process-status>\n{proc_info}\n</process-status>")
 
+        from micro_cc.tools.monitor_store_ import take_restart_notes
+        restart_notes = take_restart_notes()
+        if restart_notes:
+            status_sections.append(
+                "<restored-after-restart>\nmicrocc restarted. Background work you started, as it stands now:\n"
+                + "\n".join(f"- {line}" for line in restart_notes) + "\n</restored-after-restart>"
+            )
+
         if not checkpoint:  # Old-format summary only
             conversation_summary = load_summary(project_dir)
             if conversation_summary:

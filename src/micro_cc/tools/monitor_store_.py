@@ -15,6 +15,21 @@ def _path(project_dir: str) -> Path:
     return _get_storage_dir(project_dir) / "monitors.json"
 
 
+# What a restart brought back or ended (monitors, schedules, bash_ jobs): drained into the next turn's reminder, so the
+# model always learns of it whether or not anything fires.
+_restart_notes: list[str] = []
+
+
+def note_restart(line: str) -> None:
+    _restart_notes.append(line)
+
+
+def take_restart_notes() -> list[str]:
+    out = list(_restart_notes)
+    _restart_notes.clear()
+    return out
+
+
 def load(project_dir: str) -> dict:
     try:
         data = json.loads(_path(project_dir).read_text())
@@ -58,6 +73,9 @@ def rearmable(project_dir: str, kind: str) -> list[dict]:
         if rec.get("durable") or rec.get("pid") == os.getpid():
             keep[rec_id] = {**rec, "pid": os.getpid()}
             out.append({"id": rec_id, **keep[rec_id]})
+        else:
+            note_restart(f"monitor_ {kind[:-1]} {rec_id} ({rec.get('description', '')}) ended: it was session-only and "
+                         "the session that started it is gone. Start it again if it is still needed.")
     if keep != data[kind]:
         data[kind] = keep
         _save(project_dir, data)

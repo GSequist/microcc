@@ -119,6 +119,11 @@ async def restart_self(app, reason: str | None = None, argv: list | None = None)
     if app._loop_msgs is not None:
         store_msgs(app._project_dir, app._loop_msgs)
 
+    if argv is None:  # same project: its bash_ jobs (and their pipes) carry over; another project's start kills them
+        from micro_cc.tools.bash_tool import handoff_background
+
+        handoff_background()
+        app._bg_handed_off = True
     await app.stop()
     # execv replaces this process with fresh interpreter running supervisor.
     self_reload_.exec_relaunch(argv)

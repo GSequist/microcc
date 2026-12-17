@@ -1,7 +1,7 @@
 """Scheduled prompts ("wake me in 20m", "check the deploy every 5m", cron): spec parsing,
 next-fire math and storage, used by monitor_.
 
-Durable tasks persist per project; session-only ones live in memory. Recurring tasks get
+Tasks persist per project; session-only ones carry the owning pid and end with that session. Recurring tasks get
 anti-herd jitter and auto-expire after 7 days. Firing is done by monitor_schedule_runtime,
 and only in the live TUI.
 """
@@ -251,11 +251,8 @@ def _store_path(project_dir: str):
     return _get_storage_dir(project_dir) / "scheduled_prompts.json"
 
 
-# Session-only tasks (durable=False): in memory, gone when the process exits.
-_session_tasks: dict[str, list] = {}
-
-
-def _read_durable(project_dir: str) -> list:
+def _read(project_dir: str) -> list:
+    """Every stored task: durable ones, and session-only ones tagged with the pid of the session that owns them."""
     path = _store_path(project_dir)
     try:
         data = json.loads(path.read_text())
@@ -265,18 +262,38 @@ def _read_durable(project_dir: str) -> list:
     return [t for t in tasks if isinstance(t, dict) and t.get("id") and t.get("spec")] if tasks else []
 
 
-def _write_durable(project_dir: str, tasks: list) -> None:
+def _write(project_dir: str, tasks: list) -> None:
     path = _store_path(project_dir)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"tasks": tasks}, indent=2))
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps({"tasks": tasks}, indent=2))
+        tmp.replace(path)
     except OSError:
         pass
 
 
 def load_schedules(project_dir: str) -> list:
-    """Durable tasks from disk + this session's in-memory ones."""
-    return _read_durable(project_dir) + _session_tasks.get(project_dir, [])
+    """Durable tasks + this session's. Session-only ones carry our pid, so they survive a self-reload (execv keeps it)."""
+    return [t for t in _read(project_dir) if t.get("durable") or t.get("pid") == os.getpid()]
+
+
+def rearm(project_dir: str) -> int:
+    """At TUI start: drop session-only tasks of a dead session; every kept and dropped task is noted for the model."""
+    from micro_cc.tools.monitor_store_ import note_restart
+
+    tasks = _read(project_dir)
+    kept = [t for t in tasks if t.get("durable") or t.get("pid") == os.getpid()]
+    for t in tasks:
+        if t in kept:
+            note_restart(f"schedule_ {t['id']} ({t.get('description', '')}, {t['spec']}) is active after the restart"
+                         f"{' (durable)' if t.get('durable') else ''}.")
+        else:
+            note_restart(f"schedule_ {t['id']} ({t.get('description', '')}) ended: it was session-only and the session "
+                         "that created it is gone. Schedule it again if it is still needed.")
+    if len(kept) != len(tasks):
+        _write(project_dir, kept)
+    return len(kept)
 
 
 def add_schedule(
@@ -289,7 +306,7 @@ def add_schedule(
     durable: bool = False,
     max_age_days: float = DEFAULT_MAX_AGE_DAYS,
 ) -> tuple[dict | None, str]:
-    """Create a schedule; returns (task, error), task None on a bad spec. durable=True persists."""
+    """Create a schedule; returns (task, error), task None on a bad spec. durable=True survives a restart."""
     validated = validate_spec(spec)
     if validated is None:
         return None, (
@@ -311,51 +328,28 @@ def add_schedule(
     }
     if kind == "interval":
         task["interval_seconds"] = parse_interval(normalized)
-
-    if durable:
-        tasks = _read_durable(project_dir)
-        tasks.append(task)
-        _write_durable(project_dir, tasks)
-    else:
-        _session_tasks.setdefault(project_dir, []).append(task)
+    if not durable:
+        task["pid"] = os.getpid()
+    _write(project_dir, _read(project_dir) + [task])
     return task, ""
 
 
 def remove_schedule(project_dir: str, task_id: str) -> bool:
-    """Remove a schedule (durable or session). True if something was removed."""
-    removed = False
-    tasks = _read_durable(project_dir)
+    """Remove a schedule. True if something was removed."""
+    tasks = _read(project_dir)
     kept = [t for t in tasks if t["id"] != task_id]
-    if len(kept) != len(tasks):
-        _write_durable(project_dir, kept)
-        removed = True
-    sess = _session_tasks.get(project_dir, [])
-    kept_s = [t for t in sess if t["id"] != task_id]
-    if len(kept_s) != len(sess):
-        _session_tasks[project_dir] = kept_s
-        removed = True
-    if removed:
-        # Local import avoids a module-level cycle with monitor_schedule_runtime.
-        from micro_cc.tools import monitor_schedule_runtime as _rt
-        _rt.forget(task_id)
-    return removed
+    if len(kept) == len(tasks):
+        return False
+    _write(project_dir, kept)
+    # Local import avoids a module-level cycle with monitor_schedule_runtime.
+    from micro_cc.tools import monitor_schedule_runtime as _rt
+    _rt.forget(task_id)
+    return True
 
 
 def _update_task(project_dir: str, task: dict) -> None:
-    """Persist a fired task's new last_fired_at (durable) or replace it in the session list."""
-    if task.get("durable"):
-        tasks = _read_durable(project_dir)
-        for i, t in enumerate(tasks):
-            if t["id"] == task["id"]:
-                tasks[i] = task
-                break
-        _write_durable(project_dir, tasks)
-    else:
-        sess = _session_tasks.get(project_dir, [])
-        for i, t in enumerate(sess):
-            if t["id"] == task["id"]:
-                sess[i] = task
-                break
+    """Persist a fired task's new last_fired_at."""
+    _write(project_dir, [task if t["id"] == task["id"] else t for t in _read(project_dir)])
 
 
 def is_aged_out(task: dict, now: float) -> bool:

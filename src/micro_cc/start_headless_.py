@@ -307,6 +307,8 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
         who = f"micro-cc pid {holder}" if holder > 0 else "another micro-cc (another machine, or pid unknown)"
         return {"status": "FAILED", "summary": f"{project_dir} is busy: {who} is writing its history", "body": "",
                 **_why("stopped", "busy")}
+    from micro_cc.tools.bash_tool import adopt_background
+    adopt_background(project_dir)  # a crashed earlier run's bash_ jobs are killed and noted for the model
     events = _get_storage_dir(project_dir) / "headless_events.jsonl"
     if events.exists() and events.stat().st_size > EVENTS_MAX_BYTES:
         events.replace(events.with_name("headless_events.jsonl.1"))

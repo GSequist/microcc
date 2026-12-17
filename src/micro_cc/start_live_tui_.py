@@ -1545,9 +1545,14 @@ class MicroTui():
         from micro_cc.tools import monitor_poll_ as _monitor_poll_
 
         _monitor_poll_.set_wake_callback(self._on_monitor_event)
-        # Resume watches and polls saved by a self-reload (or durable ones from a past session).
+        # Resume what a self-reload handed over (or durable ones from a past session); each is noted for the model.
+        from micro_cc.tools import bash_tool as _bash_tool
+        from micro_cc.tools import monitor_schedule_ as _schedule
+
+        _bash_tool.adopt_background(self._project_dir)
         self._safe_task(_monitor_watch_.rearm(self._project_dir), "re-arm watches")
         _monitor_poll_.rearm(self._project_dir)
+        _schedule.rearm(self._project_dir)
 
         # Scheduled prompts push like watch lines; set_start_tick lets a late-added schedule start the tick.
         from micro_cc.tools import monitor_schedule_runtime as _schedule_rt
@@ -1659,7 +1664,12 @@ class MicroTui():
     async def stop(self):
         # No OSC 9;4 clear needed: _set_busy(False) cleared it, and terminals clear it on exit.
         self._running = False
-        # Kill watches: unlike bash_ background jobs, nothing will read their events after exit.
+        # A session ending takes its bash_ jobs with it; a self-reload handed them to the next image instead.
+        if not getattr(self, "_bg_handed_off", False):
+            from micro_cc.tools.bash_tool import kill_background_processes
+
+            kill_background_processes()
+        # Kill watches: nothing will read their events after exit (records stay for re-arm).
         from micro_cc.tools import monitor_watch_ as _monitor_watch_
 
         _monitor_watch_.kill_all()

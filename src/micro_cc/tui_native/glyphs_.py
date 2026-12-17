@@ -18,6 +18,7 @@ DEFAULTS = {
     "spinner": "|/-\\",
     "bgproc": "&",
     "watch": "@",
+    "schedule": "~",
     "subagent": "#",
     "stalled": "!",
     "project": "dir",

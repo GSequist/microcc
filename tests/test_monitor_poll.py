@@ -118,7 +118,11 @@ class Polls(unittest.IsolatedAsyncioTestCase):
         session = await self._start()
         durable = await self._start(durable=True)
         mp.kill_all()  # self-reload: same pid, both come back
+        store.take_restart_notes()
         self.assertEqual(mp.rearm(self.pd), 2)
+        notes = " ".join(store.take_restart_notes())
+        self.assertIn(session, notes)
+        self.assertIn(durable, notes)
         mp.kill_all()
         data = store.load(self.pd)
         for rec in data["polls"].values():
@@ -127,6 +131,9 @@ class Polls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mp.rearm(self.pd), 1)
         self.assertIn(durable, mp._polls)
         self.assertNotIn(session, store.load(self.pd)["polls"])
+        notes = store.take_restart_notes()  # the model is told of both: the one running again and the one that ended
+        self.assertTrue(any(session in n and "ended" in n for n in notes), notes)
+        self.assertTrue(any(durable in n and "running again" in n for n in notes), notes)
         _write(self.feed, "new\n")
         await mp.tick(durable)
         self.assertIn("new", self.wakes[-1])  # seen-set survived the restart
@@ -148,8 +155,10 @@ class Watches(unittest.IsolatedAsyncioTestCase):
         mw.kill_all()
         await asyncio.sleep(0.1)
         self.assertIn(wid, store.load(self.pd)["watches"])
+        store.take_restart_notes()
         self.assertEqual(await mw.rearm(self.pd), 1)
         self.assertEqual([w["watch_id"] for w in mw.list_watches()], [wid])
+        self.assertTrue(any(wid in n and "started fresh" in n for n in store.take_restart_notes()))
         await mw.stop_watch(wid)
         self.assertEqual(store.load(self.pd)["watches"], {})
 

@@ -87,13 +87,12 @@ def test_fire_lifecycle():
     d = pathlib.Path(tempfile.mkdtemp())
     ms._get_storage_dir = lambda pd: d
     pd = "/sched_test"
-    ms._session_tasks.clear()
     rt.reset()
 
     # one-shot fires once, then is deleted
     t, _ = ms.add_schedule(pd, "1m", "one shot", "one shot", recurring=False)
     t["created_at"] = time.time() - 120
-    ms._session_tasks[pd][-1] = t
+    ms._update_task(pd, t)
     if ms.fire_schedule(pd, t) != t["id"]:
         _fail("one-shot fire should return the deleted id")
     if any(x["id"] == t["id"] for x in ms.load_schedules(pd)):
@@ -123,11 +122,30 @@ def test_fire_lifecycle():
         _fail("durable schedule must load back")
 
 
+def test_session_tasks_survive_a_reload_only():
+    """Session-only tasks carry the owner pid: kept while it lives (a self-reload keeps it), dropped and noted after."""
+    from micro_cc.tools import monitor_store_
+    d = pathlib.Path(tempfile.mkdtemp())
+    ms._get_storage_dir = lambda pd: d
+    pd = "/sched_reload"
+    mine, _ = ms.add_schedule(pd, "5m", "mine", "mine")
+    dead, _ = ms.add_schedule(pd, "5m", "dead", "dead")
+    ms._update_task(pd, {**dead, "pid": 999999999})
+    kept, _ = ms.add_schedule(pd, "5m", "kept", "kept", durable=True)
+    monitor_store_.take_restart_notes()
+    if ms.rearm(pd) != 2:
+        _fail("rearm must keep this session's task and the durable one")
+    if {t["id"] for t in ms.load_schedules(pd)} != {mine["id"], kept["id"]}:
+        _fail("a dead session's task must be dropped")
+    notes = " ".join(monitor_store_.take_restart_notes())
+    if dead["id"] not in notes or "ended" not in notes or mine["id"] not in notes:
+        _fail(f"every kept and dropped task must be noted: {notes}")
+
+
 def test_runtime_gate():
     d = pathlib.Path(tempfile.mkdtemp())
     ms._get_storage_dir = lambda pd: d
     pd = "/sched_runtime"
-    ms._session_tasks.clear()
     rt.reset()
 
     pushed = []
@@ -135,7 +153,7 @@ def test_runtime_gate():
 
     t, _ = ms.add_schedule(pd, "1m", "do the thing", "thing", recurring=False)
     t["created_at"] = time.time() - 120
-    ms._session_tasks[pd][-1] = t
+    ms._update_task(pd, t)
     fired = rt.tick(pd)
     if fired != ["do the thing"]:
         _fail(f"due one-shot should fire once, got {fired}")
@@ -148,7 +166,7 @@ def test_runtime_gate():
     rt._wake_callback = None
     t2, _ = ms.add_schedule(pd, "1m", "x", "x", recurring=False)
     t2["created_at"] = time.time() - 120
-    ms._session_tasks[pd][-1] = t2
+    ms._update_task(pd, t2)
     if rt.tick(pd) != []:
         _fail("no listener must not fire")
     if not any(x["id"] == t2["id"] for x in ms.load_schedules(pd)):
@@ -158,6 +176,7 @@ def test_runtime_gate():
 def main():
     test_parsing()
     test_jitter()
+    test_session_tasks_survive_a_reload_only()
     test_fire_lifecycle()
     test_runtime_gate()
     sys.stderr.write("OK: scheduled-prompt properties held\n")

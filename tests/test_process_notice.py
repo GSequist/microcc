@@ -47,6 +47,18 @@ class ProcessNoticeTests(unittest.TestCase):
         self.assertIn("cwd: /w/app", out)
         self.assertIn("/o/7.log", out)
 
+    def test_monitor_and_schedule_wakes_are_one_line_cards(self):
+        n = process_notice_.parse("[monitor: deploy log]\nERROR build failed\nline 2")
+        self.assertEqual(n["glyph"], "watch")
+        self.assertEqual([(x["name"], x["summary"]) for x in n["notes"]], [("monitor", "deploy log — ERROR build failed")])
+        self.assertIn("line 2", n["notes"][0]["result"])
+        self.assertEqual(process_notice_.parse("[monitor: inbox] stopped — 3 failed probes")["notes"][0]["status"], "DONE")
+        s = process_notice_.parse("[schedule: daily report]\nWrite the daily report")
+        self.assertEqual((s["glyph"], s["notes"][0]["summary"]), ("schedule", "daily report — Write the daily report"))
+        merged = process_notice_.parse("[schedule: a]\nx\n[monitor: b]\ny")  # queued wakes merged into one turn
+        self.assertEqual([x["name"] for x in merged["notes"]], ["schedule", "monitor"])
+        self.assertIsNone(process_notice_.parse("see [monitor: x] in the docs"))
+
     def test_plain_and_pasted_text_stay_normal_user_rows(self):
         self.assertIsNone(process_notice_.parse("hello"))
         self.assertIsNone(process_notice_.parse("why <process-status>\nx\n</process-status>"))

@@ -1,16 +1,19 @@
 import asyncio
+import json
 import os
 import platform
 import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 from micro_cc.utils.helpers import _IMAGE_EXTENSIONS, sanitize_and_encode_image_
+from micro_cc.tools.monitor_store_ import note_restart
 from micro_cc.utils.msg_store_ import _get_storage_dir
 
 
@@ -40,6 +43,17 @@ _background_procs: dict[int, dict] = {}
 
 # Persistent pipe drains for survivors, keyed by pgid; cancelled once the group exits.
 _output_drain_tasks: dict[int, tuple] = {}
+# The pipe fds those drains read, keyed by pgid: a self-reload keeps them open across execv and the new image re-reads them.
+_drain_fds: dict[int, list] = {}
+
+# bgprocs.json beside the project's history: the tracked jobs, so a self-reload takes them back and a later start ends
+# what a dead session left. Set by the first job registered (or adopt_background).
+_jobs_file: Path | None = None
+
+# Kills a job's process group within 5s of its owner dying (kill -9, closed terminal) and exits once the group is gone:
+# a background job never outlives the session that tracks it. A self-reload keeps the pid, so it keeps running.
+_WATCHDOG = ("while kill -0 {owner} 2>/dev/null; do kill -0 -- -{pgid} 2>/dev/null || exit 0; sleep 5; done; "
+             "kill -KILL -- -{pgid} 2>/dev/null")
 
 PROMOTE_AFTER_S = 60  # a command with no explicit timeout still running after this moves to the background
 
@@ -204,14 +218,118 @@ async def _track_survivors(pgid: int, command: str, cwd: str, project_dir: str) 
 
 
 def _register_background(pid: int, pgid: int, command: str, cwd: str, out_path: Path, notified: bool,
-                         proc: subprocess.Popen | None = None) -> None:
+                         proc: subprocess.Popen | None = None, kill_at: float | None = None) -> None:
     """Track a background job; notified=True when the tool result already told the model about it. proc: bash_'s own
-    child, held so its exit code is ours to read (a dropped Popen gets reaped by subprocess's cleanup instead)."""
+    child, held so its exit code is ours to read (a dropped Popen gets reaped by subprocess's cleanup instead).
+    kill_at: the job's timeout as a wall-clock time. Starts the group's watchdog and saves bgprocs.json."""
+    global _jobs_file
     now = time.time()
+    if not any(info["pgid"] == pgid for info in _background_procs.values()):
+        subprocess.Popen([_SHELL, "-c", _WATCHDOG.format(owner=os.getpid(), pgid=pgid)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     _background_procs[pid] = {
         "command": command, "cwd": cwd, "started_at": now, "pgid": pgid, "output_path": str(out_path),
         "notified": notified, "last_output_size": 0, "last_growth_at": now, "stall_notified": False, "proc": proc,
+        "child": proc is not None, "kill_at": kill_at,
     }
+    if kill_at:
+        asyncio.get_running_loop().call_later(max(0.0, kill_at - now), kill_background_process, pid)
+    _jobs_file = out_path.parent.parent / "bgprocs.json"
+    _save_jobs()
+
+
+def _save_jobs(fds: bool = False) -> None:
+    """Write bgprocs.json (removed when nothing is tracked). fds: also the live drain pipes, only for a self-reload's
+    handoff; written any other time, a later process could read an unrelated file that reused the number."""
+    if _jobs_file is None:
+        return
+    if not _background_procs:
+        _jobs_file.unlink(missing_ok=True)
+        return
+    jobs = {
+        str(pid): {"pgid": info["pgid"], "command": info["command"], "cwd": info["cwd"], "output_path": info["output_path"],
+                   "started_at": info["started_at"], "kill_at": info.get("kill_at"), "child": info.get("child", False),
+                   **({"fds": _drain_fds.get(info["pgid"], [])} if fds else {})}
+        for pid, info in _background_procs.items()
+    }
+    tmp = _jobs_file.with_suffix(f".tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps({"owner": os.getpid(), "jobs": jobs}))
+        tmp.replace(_jobs_file)
+    except OSError:
+        pass
+
+
+def handoff_background() -> None:
+    """Just before a self-reload's execv: keep the drain pipes open across it and record them for adopt_background."""
+    for fds in _drain_fds.values():
+        for fd in fds:
+            try:
+                os.set_inheritable(fd, True)
+            except OSError:
+                pass
+    _save_jobs(fds=True)
+
+
+def adopt_background(project_dir: str) -> None:
+    """At start. Same pid (a self-reload): track the jobs again and resume their drains. A dead owner: kill what is
+    left of its jobs. Either way each job is noted for the model's next turn."""
+    global _jobs_file
+    _jobs_file = _get_storage_dir(project_dir) / "bgprocs.json"
+    try:
+        data = json.loads(_jobs_file.read_text())
+    except (OSError, ValueError):
+        return
+    owner, jobs = data.get("owner"), data.get("jobs") or {}
+    if owner != os.getpid():
+        try:
+            os.kill(owner, 0)
+            return  # another live session on this project owns them
+        except (ProcessLookupError, PermissionError, TypeError):
+            pass
+        for pid, j in jobs.items():
+            killed = False
+            try:
+                os.killpg(j["pgid"], 0)
+                # The group id may be reused by now: kill only if a member still runs this job's command.
+                ps = subprocess.run(["ps", "-ww", "-o", "command=", "-g", str(j["pgid"])],
+                                    capture_output=True, text=True, timeout=3).stdout
+                if j["command"][:80] in _unescape_ps_octal(ps):
+                    os.killpg(j["pgid"], signal.SIGKILL)
+                    killed = True
+            except (ProcessLookupError, PermissionError, OSError, subprocess.SubprocessError):
+                pass
+            note_restart(f"bash_ job PID {pid} ({j['command']}) {'was killed' if killed else 'had ended'}: the session "
+                         f"that started it is gone, so it is not tracked. Its log: {j['output_path']}")
+        _jobs_file.unlink(missing_ok=True)
+        return
+    now = time.time()
+    for pid, j in jobs.items():
+        pid = int(pid)
+        _background_procs[pid] = {
+            "command": j["command"], "cwd": j["cwd"], "started_at": j["started_at"], "pgid": j["pgid"],
+            "output_path": j["output_path"], "notified": True, "last_output_size": 0, "last_growth_at": now,
+            "stall_notified": False, "proc": None, "child": j.get("child", False), "kill_at": j.get("kill_at"),
+        }
+        if j.get("kill_at"):
+            asyncio.get_running_loop().call_later(max(0.0, j["kill_at"] - now), kill_background_process, pid)
+        # Same fd numbers as before execv; only a pipe is read, and each group's drains start once.
+        fds = [fd for fd in j.get("fds", []) if _is_pipe(fd)]
+        if fds and j["pgid"] not in _output_drain_tasks:
+            pipes = [open(fd, "rb", buffering=0) for fd in fds]
+            _drain_fds[j["pgid"]] = fds
+            _output_drain_tasks[j["pgid"]] = tuple(asyncio.ensure_future(_drain_to_file(p, Path(j["output_path"])))
+                                                   for p in pipes)
+        note_restart(f"bash_ job PID {pid} ({j['command']}) is tracked again after the restart: you will be notified "
+                     f"when it finishes. Its log: {j['output_path']}")
+    _save_jobs()
+
+
+def _is_pipe(fd) -> bool:
+    try:
+        return stat.S_ISFIFO(os.fstat(fd).st_mode)
+    except (OSError, TypeError):
+        return False
 
 
 # One-shot "pid finished" notices, drained by format_background_status.
@@ -250,25 +368,39 @@ def _check_stall(pid: int, info: dict) -> None:
 
 def list_background_processes() -> list[dict]:
     """Prune exited processes and return survivors for the UI pill."""
+    ended = False
     for pid in list(_background_procs):
-        proc = _background_procs[pid].get("proc")
+        info = _background_procs[pid]
+        proc = info.get("proc")
         if proc is not None and proc.poll() is not None:  # reaps a job bash_ started itself; a `cmd &` grandchild isn't ours
-            _background_procs[pid]["exit"] = proc.returncode
+            info["exit"] = proc.returncode
+        elif proc is None and info.get("child"):
+            # Adopted after a self-reload: still our child, with no Popen. Unreaped it stays a zombie kill(0) calls alive.
+            try:
+                done_pid, status = os.waitpid(pid, os.WNOHANG)
+                if done_pid:
+                    info["exit"] = os.waitstatus_to_exitcode(status)
+            except ChildProcessError:
+                info["child"] = False
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             info = _background_procs.pop(pid)
+            ended = True
             _finished_procs.append({"pid": pid, "command": info["command"], "cwd": info["cwd"],
                                     "output_path": info["output_path"], "exit": info.get("exit")})
         else:
-            _check_stall(pid, _background_procs[pid])
+            _check_stall(pid, info)
     # Cancel a pgid's drain tasks only once no live pid still uses it.
     live_pgids = {info["pgid"] for info in _background_procs.values()}
     for pgid in list(_output_drain_tasks):
         if pgid not in live_pgids:
+            _drain_fds.pop(pgid, None)
             for task in _output_drain_tasks.pop(pgid):
                 if not task.done():
                     task.cancel()
+    if ended:
+        _save_jobs()
     return [
         {"pid": pid, "command": info["command"], "cwd": info["cwd"],
          "age": int(time.time() - info["started_at"]),
@@ -349,7 +481,7 @@ def kill_background_process(pid: int) -> bool:
 
 
 def kill_background_processes() -> int:
-    """SIGKILL leftover bash_ process groups on headless-subagent SIGTERM; returns the count signalled."""
+    """SIGKILL every tracked bash_ process group (a session ending: TUI quit, headless exit); returns the count signalled."""
     killed = 0
     for pgid in {info["pgid"] for info in _background_procs.values()}:
         try:
@@ -358,6 +490,7 @@ def kill_background_processes() -> int:
         except (ProcessLookupError, PermissionError):
             pass
     _background_procs.clear()
+    _save_jobs()
     return killed
 
 
@@ -564,9 +697,9 @@ async def bash_(
             out_path.write_text(so_far)
             _output_drain_tasks[proc.pid] = tuple(asyncio.ensure_future(_drain_to_file(pipe, out_path))
                                                   for pipe in (proc.stdout, proc.stderr))
-            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True, proc=proc)
-            if timeout:
-                asyncio.get_running_loop().call_later(timeout - PROMOTE_AFTER_S, kill_background_process, proc.pid)
+            _drain_fds[proc.pid] = [proc.stdout.fileno(), proc.stderr.fileno()]
+            _register_background(proc.pid, proc.pid, command.strip().splitlines()[-1][:160], cwd, out_path, notified=True,
+                                 proc=proc, kill_at=time.time() + timeout - PROMOTE_AFTER_S if timeout else None)
             tail = so_far.strip()[-1500:]
             return (f"Still running after {PROMOTE_AFTER_S}s, so it moved to the background as PID {proc.pid} "
                     f"(log: {out_path}). " + note.format(pid=proc.pid)
@@ -598,6 +731,7 @@ async def bash_(
                 handed_off.append(asyncio.ensure_future(_drain_to_file(proc.stderr, survivor_output_path)))
             if handed_off:
                 _output_drain_tasks[proc.pid] = tuple(handed_off)
+                _drain_fds[proc.pid] = [p.fileno() for p, live in ((proc.stdout, live_out), (proc.stderr, live_err)) if live]
         else:
             await _cancel(stdout_task)
             await _cancel(stderr_task)

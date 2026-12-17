@@ -292,6 +292,8 @@ def rearm(project_dir: str) -> int:
             continue
         rec["project_dir"] = project_dir
         _arm(rec, max(1.0, (rec.get("last_ok") or now) + rec["every"] - now))
+        store.note_restart(f"monitor_ poll {rec['id']} ({rec['description']}) is running again after the restart, "
+                           f"every {rec['every'] // 60} min{' (durable)' if rec.get('durable') else ''}.")
         n += 1
     return n
 
