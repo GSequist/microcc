@@ -9,7 +9,7 @@ from rich.markup import escape as _markup_escape
 from micro_cc.utils import self_reload_
 from micro_cc.utils.history_mount_ import history_mount_
 from micro_cc.utils.msg_normalize_ import cut_short_calls, interrupted_run, window_base
-from micro_cc.utils.msg_store_ import claim_writer, load_msgs, rewind_msgs, store_msgs
+from micro_cc.utils.msg_store_ import claim_writer, current_msgs, load_msgs, rewind_msgs, store_msgs
 from micro_cc.utils.session_ipc_ import start_listener, stop_listener
 from micro_cc.utils.helpers import (
     check_ollama,
@@ -1313,7 +1313,7 @@ class MicroTui():
         self._set_busy(True)
         self._user_sent_mid_turn = False  # a message queued last turn starts this one: Claude reads it as the query
         self._listen_booked, self._listen_hold_at = False, 0.0
-        self._loop_msgs = load_msgs(self._project_dir)
+        self._loop_msgs = current_msgs(self._project_dir, self._loop_msgs)
         container = self.message_list
 
         tool_call_rows = {}

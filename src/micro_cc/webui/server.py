@@ -22,6 +22,7 @@ from micro_cc.utils.msg_store_ import (
     erase_msgs,
     erase_summary,
     erase_checkpoint,
+    current_msgs,
     load_msgs,
     rewind_msgs,
 )
@@ -437,7 +438,7 @@ async def post_chat(request: Request):
                 yield chunk
             return
         else:
-            msgs = st["msgs"] = load_msgs(project_dir)
+            msgs = st["msgs"] = current_msgs(project_dir, st.get("msgs"))
             saved = settings_store_.get_setting("model") or model_catalog.DEFAULT_MODEL
             model, replaced = model_catalog.usable_model(saved, active_provider())
             notice = model_catalog.stale_model_notice(saved) if replaced else None

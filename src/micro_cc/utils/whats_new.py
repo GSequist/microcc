@@ -6,6 +6,11 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.159": [
+        "Images you attach or Claude reads stay visible to it on your next message, instead of dropping to a placeholder",
+        "Long tool runs with many parallel steps keep hitting the prompt cache on Claude (direct, Bedrock, Vertex, Foundry, LiteLLM)",
+        "Claude and other cache-capable models via OpenRouter now use the prompt cache, pinned to your conversation",
+    ],
     "0.2.158": [
         "Opening microcc in your home folder, a system folder or a new folder shows an arrow-key picker: pick a recent project, browse your folders or make a new project folder (Windows shows C:\\ paths)",
         "Claude now draws formulas, financial tables, charts, flowcharts, trees, truth tables, sheet music and Go boards as pictures in its replies",

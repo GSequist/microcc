@@ -52,6 +52,10 @@ class Capture:
     def responses(self):
         return NS(create=self.create)
 
+    @property
+    def chat(self):
+        return NS(completions=NS(create=self.create))
+
 
 class BreakpointTests(unittest.TestCase):
     def test_system_prompt_blocks_are_one_hour(self):
@@ -59,18 +63,36 @@ class BreakpointTests(unittest.TestCase):
         msgs = system_prompt_text_.render({"memory": "- k — d"}, "/tmp/p")
         self.assertEqual([m["cache_control"] for m in msgs], [ONE_HOUR, ONE_HOUR])
 
-    def test_anthropic_breakpoint_lands_on_the_last_row_even_a_reminder(self):
+    def test_anthropic_breakpoints_on_the_tail_and_the_previous_calls_tail(self):
         reminder = {"role": "user", "content": "<system-reminder>x</system-reminder>", "_ephemeral": True}
         system, messages = anthropic_messages._build_messages(SYS + TOOL_TURN + [reminder], None, None)
         self.assertEqual(system[0]["cache_control"], ONE_HOUR)
         self.assertEqual(messages[-1]["content"][-1]["cache_control"], ONE_HOUR)
-        self.assertNotIn("cache_control", str(messages[:-1]))
+        self.assertEqual(messages[0]["content"][-1]["cache_control"], ONE_HOUR)  # the row before the latest reply
+        self.assertNotIn("cache_control", str(messages[1:-1]))
 
-    def test_litellm_breakpoint_lands_on_the_tool_message(self):
+    def test_anthropic_wide_tool_round_resends_the_previous_tail_byte_identical(self):
+        """A 12-call parallel round adds >20 blocks: the old tail must carry the same breakpoint it was written with."""
+        first = SYS + [{"role": "user", "content": "read all"}]
+        calls = [{"type": "tool_use", "id": f"toolu_{i}", "name": "read_", "input": {"path": f"f{i}"}} for i in range(12)]
+        results = [{"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": f"body {i}"} for i in range(12)]
+        second = first + [{"role": "assistant", "content": calls}, {"role": "user", "content": results}]
+        _s, m1 = anthropic_messages._build_messages(first, None, None)
+        _s, m2 = anthropic_messages._build_messages(second, None, None)
+        self.assertEqual(json.dumps(m2[0]), json.dumps(m1[-1]))
+        self.assertEqual(m2[-1]["content"][-1]["cache_control"], ONE_HOUR)
+
+    def test_litellm_breakpoints_on_the_tool_message_and_the_previous_tail(self):
         messages = openai_chat._build_messages(SYS + TOOL_TURN, None, None, "litellm", True)
         self.assertEqual(messages[-1]["role"], "tool")
         self.assertEqual(messages[-1]["content"], [{"type": "text", "text": "a.txt", "cache_control": ONE_HOUR}])
         self.assertEqual(messages[0]["content"][0]["cache_control"], ONE_HOUR)
+        self.assertEqual(messages[1]["content"], [{"type": "text", "text": "list files", "cache_control": ONE_HOUR}])
+        self.assertEqual(str(messages).count("cache_control"), 3)
+
+    def test_openrouter_ships_breakpoints_and_a_sticky_session(self):
+        with packaged("openrouter"):
+            self.assertTrue(catalog.compat("openrouter").get("cache_control"))
 
     def test_chat_without_cache_control_sends_plain_messages(self):
         messages = openai_chat._build_messages(SYS + TOOL_TURN, None, None, "openrouter", False)
@@ -134,6 +156,16 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             params, _resp = await self.call(provider)
             self.assertNotIn("diagnostics", params, provider)
             self.assertEqual(params["messages"][-1]["content"][-1]["cache_control"], ONE_HOUR, provider)
+
+
+class OpenRouterParamsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_breakpoints_and_session_id_go_out(self):
+        reply = NS(choices=[NS(message=NS(content="ok", tool_calls=None), finish_reason="stop")], usage=None)
+        fake = Capture(reply)
+        with packaged("openrouter"), patch.object(openai_chat, "client_for", lambda *a, **k: fake):
+            await openai_chat.call("openrouter", "x/y", "x/y", input=SYS + TOOL_TURN, cache_key="mcc-abc", retries=1)
+        self.assertEqual(fake.params["extra_body"]["session_id"], "mcc-abc")
+        self.assertEqual(str(fake.params["messages"]).count("cache_control"), 3)
 
 
 class ChatUsageTests(unittest.TestCase):

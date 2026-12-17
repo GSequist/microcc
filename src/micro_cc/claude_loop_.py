@@ -21,7 +21,7 @@ from micro_cc.tools.monitor_ import monitor_
 from micro_cc.tools.file_tools_ import read_, write_, edit_, glob_, grep_
 from micro_cc.tools.search_tool_ import search_tools, list_mcps
 from micro_cc.tools.use_tool_ import use_tool_, check_wrapper_shape
-from micro_cc.utils.msg_normalize_ import DISPATCHER, interrupted_text, resolve_call, window_base
+from micro_cc.utils.msg_normalize_ import DISPATCHER, interrupted_text, resolve_call, storable, window_base
 from micro_cc.tools.todo_tools_ import todo_tool_
 from micro_cc.tools.memory_tool_ import memory_
 from micro_cc.tools.search_history_tool_ import search_history_
@@ -247,7 +247,8 @@ async def claude_loop(
     if query is not None:
         query_msg = {"role": "user", "content": content}
         system_prompt_.sync(msgs, sections, query_msg)  # a changed section becomes a hidden patch before the query
-        msgs.append(query_msg)
+        # Rows go in as storable() makes them on disk (no NUL / lone surrogate), so a reload sends the same bytes.
+        msgs.append(storable(query_msg))
     # The query is durable before any model call: a crash mid-call leaves it for /resume.
     store_msgs(project_dir, msgs)
     # A sidecar left by a crash was folded into msgs by load_msgs's repair and is now stored: it is spent.
@@ -301,11 +302,11 @@ async def claude_loop(
 
         if status_sections:
             # Kept in the transcript, not sent once and dropped: thinking signed after it must find it there next call.
-            msgs.append({
+            msgs.append(storable({
                 "role": "user",
                 "content": "<system-reminder>\n" + "\n\n".join(status_sections) + "\n</system-reminder>",
                 "_ephemeral": True,
-            })
+            }))
             store_msgs(project_dir, msgs)
 
         if checkpoint:
@@ -416,7 +417,7 @@ async def claude_loop(
 
                 content_blocks = reply_blocks
                 # Write-ahead: the call is on disk before any tool runs; the finally below always answers it.
-                msgs.append({"role": "assistant", "content": content_blocks})
+                msgs.append(storable({"role": "assistant", "content": content_blocks}))
                 store_msgs(project_dir, msgs)
                 pending = calls
                 visible_loaded = _loaded_names(trimmed_loop_msgs)
@@ -630,7 +631,7 @@ async def claude_loop(
                         persisted.add(c["id"])
                         total_chars += len(block["content"]) - old_len
 
-                msgs.append({"role": "user", "content": tool_result_blocks})
+                msgs.append(storable({"role": "user", "content": tool_result_blocks}))
                 pending = None
                 # Results are durable before the next model call, not after it.
                 store_msgs(project_dir, msgs)
@@ -655,7 +656,7 @@ async def claude_loop(
                     # text came between thinking blocks, the whole ordered reply rides there so it replays unchanged.
                     simple = len(texts) == 1 and reply_blocks[-1]["type"] == "text"
                     final["_thinking"] = thinking_kept if simple else reply_blocks
-                msgs.append(final)
+                msgs.append(storable(final))
                 store_msgs(project_dir, msgs)  # the loop owns durability; callers' later stores are no-ops
                 yield {"type": "final_text"}
                 break
@@ -692,7 +693,7 @@ async def claude_loop(
             break
         finally:
             if pending:
-                msgs.append({"role": "user", "content": _unanswered_results(pending)})
+                msgs.append(storable({"role": "user", "content": _unanswered_results(pending)}))
                 store_msgs(project_dir, msgs)
             # After the store: until the results row is on disk the sidecar is the only record of the batch.
             clear_inflight(project_dir)

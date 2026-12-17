@@ -152,7 +152,8 @@
       },
       "first_event_timeout": 180,
       "compat": {
-        "reasoning": "openrouter"
+        "reasoning": "openrouter",
+        "cache_control": true
       }
     },
     "groq": {

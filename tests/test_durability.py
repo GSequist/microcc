@@ -212,6 +212,27 @@ class TornTailTests(unittest.TestCase):
         self.assertEqual([m["content"] for m in load_msgs(self.pd)], [r["content"] for r in rows])
 
 
+class CurrentMsgsTests(unittest.TestCase):
+    """The next turn reuses the in-memory list while it is still the stored rows: images (never stored) stay sent."""
+
+    def setUp(self):
+        self.pd = tempfile.mkdtemp(prefix="mcc-cur-")
+        claim_writer(self.pd)
+
+    def test_image_survives_the_next_turn_until_the_store_changes(self):
+        img = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}}
+        msgs = load_msgs(self.pd)
+        msgs.append({"role": "user", "content": [img, {"type": "text", "text": "look"}]})
+        msgs.append({"role": "assistant", "content": "seen"})
+        store_msgs(self.pd, msgs)
+        self.assertIs(msg_store_.current_msgs(self.pd, msgs), msgs)
+        self.assertEqual(msg_store_.current_msgs(self.pd, msgs)[0]["content"][0], img)
+        store_msgs(self.pd, msgs + [{"role": "user", "content": "from elsewhere"}])  # rows this list doesn't hold
+        fresh = msg_store_.current_msgs(self.pd, msgs)
+        self.assertIsNot(fresh, msgs)
+        self.assertNotIn("QUJD", json.dumps(fresh))
+
+
 class WriterLeaseTests(unittest.TestCase):
     def test_second_process_cannot_write_until_the_first_dies(self):
         # Both processes must look in the same HOME: another test module may have changed it since this one's import.

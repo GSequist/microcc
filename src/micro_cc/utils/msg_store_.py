@@ -601,6 +601,16 @@ def last_typed_request(project_dir: str) -> str:
     return next((t for t in map(_typed_text, rows) if t), "")
 
 
+def current_msgs(project_dir: str, msgs: list | None) -> list:
+    """msgs while they are still exactly the stored rows (same epoch, same count), else load_msgs. The in-memory list
+    keeps image bytes the store drops, so reusing it keeps the next turn's prefix byte-identical (and the image seen)."""
+    if msgs and msgs[0].get(EPOCH_KEY, _rewinds.get(project_dir, 0)) == _rewinds.get(project_dir, 0):  # as store_msgs
+        with _get_lock(project_dir):
+            if _on_disk(project_dir)[0] == window_base(msgs) + len(msgs):
+                return msgs
+    return load_msgs(project_dir)
+
+
 def rewind_msgs(project_dir: str, cut_idx: int) -> list:
     """Keep rows [0, cut_idx), cutting the file (never rewriting it), and the Postgres copy the same way; returns the
     new window. The checkpoint goes back to the newest one at or before the cut (checkpoints.jsonl), so a rewind

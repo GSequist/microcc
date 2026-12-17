@@ -5,7 +5,7 @@
   openrouter  unified `reasoning` param, plain `reasoning` text replayed
   ollama      `think` flag plus options.num_ctx from env, thinking never replayed
   read        nothing requested or replayed; reasoning_content/reasoning shown if returned
-`compat.cache_control` forwards Anthropic cache breakpoints (LiteLLM -> Bedrock).
+`compat.cache_control` sends Anthropic cache breakpoints (LiteLLM -> Bedrock; OpenRouter -> Claude, Gemini, Qwen).
 `compat.omit_max_tokens` lets the provider pick the output cap for models the catalog doesn't know.
 """
 
@@ -117,20 +117,26 @@ def to_chat(anthropic_msgs: list, dialect=None, cache_control=False) -> list:
     return out
 
 
-def _tag_cache_breakpoint(messages: list) -> None:
-    """Rolling breakpoint on the last message that has content: in a tool loop that is a `tool` message, whose
-    text-part list LiteLLM turns into an Anthropic/Bedrock cache point. Replaces, never mutates, dicts."""
-    for i in range(len(messages) - 1, -1, -1):
-        m = dict(messages[i])
-        content = m.get("content")
-        if isinstance(content, str) and content:
-            m["content"] = [{"type": "text", "text": content, "cache_control": CACHE_CONTROL}]
-        elif isinstance(content, list) and content and isinstance(content[-1], dict):
-            m["content"] = [*content[:-1], {**content[-1], "cache_control": CACHE_CONTROL}]
-        else:
-            continue  # an assistant turn that is only tool_calls has no content to mark
-        messages[i] = m
-        return
+def _tag_cache_breakpoints(messages: list) -> None:
+    """Two rolling breakpoints, each on the last message with content (in a tool loop a `tool` message, whose text-part
+    list LiteLLM turns into an Anthropic/Bedrock cache point): one in the whole list, one before the latest assistant
+    turn, which is where the previous call's tail was (past the 20-block lookback after a wide tool round).
+    Replaces, never mutates, dicts."""
+    last_reply = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=0)
+    for end in (len(messages), last_reply):
+        for i in range(end - 1, -1, -1):
+            m = dict(messages[i])
+            content = m.get("content")
+            if isinstance(content, list) and content and isinstance(content[-1], dict) and content[-1].get("cache_control"):
+                break  # already tagged by the other pass
+            if isinstance(content, str) and content:
+                m["content"] = [{"type": "text", "text": content, "cache_control": CACHE_CONTROL}]
+            elif isinstance(content, list) and content and isinstance(content[-1], dict):
+                m["content"] = [*content[:-1], {**content[-1], "cache_control": CACHE_CONTROL}]
+            else:
+                continue  # an assistant turn that is only tool_calls has no content to mark
+            messages[i] = m
+            break
 
 
 def _build_messages(input, encoded_image, pdf, dialect, cache_control) -> list:
@@ -144,7 +150,7 @@ def _build_messages(input, encoded_image, pdf, dialect, cache_control) -> list:
         return [{"role": "user", "content": input}]
     messages = to_chat(input, dialect, cache_control)
     if cache_control:
-        _tag_cache_breakpoint(messages)
+        _tag_cache_breakpoints(messages)
     return messages
 
 
@@ -205,6 +211,8 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
         betas = anthropic_beta_headers(alias, server_fallback=False)
         if betas:
             extra["anthropic_beta"] = betas
+    if provider == "openrouter" and cache_key:
+        extra["session_id"] = cache_key  # sticky routing: the conversation stays on the provider holding its cache
     if extra:
         params["extra_body"] = extra
 

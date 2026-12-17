@@ -160,17 +160,20 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
             ]
         messages.append({"role": role, "content": content})
 
-    # Rolling breakpoint on the last message: every row (reminders included) is persisted, so the next call
-    # finds this entry again. Copy, never mutate: callers reuse these dicts.
-    if messages:
-        last = dict(messages[-1])
-        lc = last.get("content")
-        if isinstance(lc, str) and lc:
-            last["content"] = [{"type": "text", "text": lc, "cache_control": CACHE_CONTROL}]
-            messages[-1] = last
-        elif isinstance(lc, list) and lc and isinstance(lc[-1], dict):
-            last["content"] = [*lc[:-1], {**lc[-1], "cache_control": CACHE_CONTROL}]
-            messages[-1] = last
+    # Two rolling breakpoints: the tail (the next call's hit), and the row before the latest reply, the previous call's
+    # tail, which the 20-block lookback can't reach from the new tail after a wide parallel tool round.
+    # 2 system + 2 rolling = the API's 4. Copy, never mutate: callers reuse these dicts.
+    last_reply = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
+    for i in {len(messages) - 1, last_reply - 1}:
+        if i < 0:
+            continue
+        m = dict(messages[i])
+        mc = m.get("content")
+        if isinstance(mc, str) and mc:
+            m["content"] = [{"type": "text", "text": mc, "cache_control": CACHE_CONTROL}]
+        elif isinstance(mc, list) and mc and isinstance(mc[-1], dict):
+            m["content"] = [*mc[:-1], {**mc[-1], "cache_control": CACHE_CONTROL}]
+        messages[i] = m
     return system, messages
 
 
