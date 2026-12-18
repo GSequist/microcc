@@ -31,6 +31,7 @@ class AnimatedBanner:
         self._tick = 0
         self._base: list[Text] = []
         self._base_key: tuple[int, int] | None = None
+        self._shown: object = None
         self._hooked = False
         self._key: tuple[int, int, int] | None = None
         self._lines: list[str] = []
@@ -75,6 +76,8 @@ class AnimatedBanner:
             hooked = mods_.has("render", component="banner")
             content = self._content if width >= banner_.FULL_W else banner_.compact(self._hue, theme_store_.get("banner_dim"), width)
             markup = mods_.render_markup("banner", content, width) if hooked else content
+            if markup != self._shown:
+                self._shown, self._state = markup, {}  # another layout: scenes that measured the old logo start over
             if isinstance(markup, Grid):  # a mod drew the whole banner on cells
                 markup = "\n".join(Text.from_ansi(line).markup for line in markup.to_lines())
             self._base = Text.from_markup(markup).split("\n", allow_blank=True) if markup else []

@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.161": [
+        "Fixed the startup banner vanishing when the terminal is narrowed: it now collapses to the small wordmark and then the name",
+    ],
     "0.2.160": [
         "The startup banner shrinks with your terminal: full wordmark, then a small one, then just the name",
     ],
