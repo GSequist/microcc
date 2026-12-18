@@ -1,5 +1,5 @@
 import asyncio
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import json
 import os
 
@@ -26,8 +26,11 @@ async def check_and_update(app, current_version) -> str | None:
         return ""
 
     def _fetch_latest():
-        resp = urlopen("https://pypi.org/pypi/micro-cc/json", timeout=5)
-        return json.loads(resp.read()).get("info", {}).get("version", "")
+        # The simple index revalidates like pip does; /pypi/<name>/json is CDN-cached 15 min and ignores no-cache.
+        req = Request("https://pypi.org/simple/micro-cc/", headers={
+            "Accept": "application/vnd.pypi.simple.v1+json", "Cache-Control": "max-age=0"})
+        versions = [v for v in json.loads(urlopen(req, timeout=5).read()).get("versions", []) if v.replace(".", "").isdigit()]
+        return max(versions, key=_version_tuple, default="")
 
     try:
         latest = await asyncio.to_thread(_fetch_latest)

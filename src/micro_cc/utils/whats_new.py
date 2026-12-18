@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.162": [
+        "/update checks PyPI's package index the way pip does, so a release you just published is seen on the first /update instead of only the second",
+    ],
     "0.2.161": [
         "Fixed the startup banner vanishing when the terminal is narrowed: it now collapses to the small wordmark and then the name",
     ],

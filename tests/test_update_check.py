@@ -40,10 +40,10 @@ def _run(pypi_version, source=False):
     async def fake_run_update(app):
         ran.append(app._update_available)
 
-    def fake_urlopen(url, timeout=0):
+    def fake_urlopen(req, timeout=0):
         if pypi_version is None:
             raise OSError("offline")
-        return io.BytesIO(json.dumps({"info": {"version": pypi_version}}).encode())
+        return io.BytesIO(json.dumps({"versions": ["0.0.1", pypi_version, "0.0.2", "9.9.9rc1"]}).encode())
 
     saved = screen_cmds_._run_update, self_update_.urlopen, self_update_._is_source_checkout
     screen_cmds_._run_update, self_update_.urlopen = fake_run_update, fake_urlopen
