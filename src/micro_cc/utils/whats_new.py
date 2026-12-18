@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.160": [
+        "The startup banner shrinks with your terminal: full wordmark, then a small one, then just the name",
+    ],
     "0.2.159": [
         "Images you attach or Claude reads stay visible to it on your next message, instead of dropping to a placeholder",
         "Long tool runs with many parallel steps keep hitting the prompt cache on Claude (direct, Bedrock, Vertex, Foundry, LiteLLM)",

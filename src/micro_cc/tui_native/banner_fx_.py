@@ -9,7 +9,7 @@ from micro_cc.tui_native import banner_scenes_
 from micro_cc.tui_native.cells_ import Grid
 from micro_cc.tui_native.message_row_ import _render_to_lines
 from micro_cc.tui_native.theme_ import _mix
-from micro_cc.utils import settings_store_, theme_store_
+from micro_cc.utils import banner_, settings_store_, theme_store_
 
 FRAME_S = 0.1  # tagline clock and the slowest fx tick; scenes may ask for more frames
 TAGLINE = "Knowledge work is, by extension, a coding problem."
@@ -73,7 +73,8 @@ class AnimatedBanner:
             return self._lines
         if self._base_key != (width, gen):
             hooked = mods_.has("render", component="banner")
-            markup = mods_.render_markup("banner", self._content, width) if hooked else self._content
+            content = self._content if width >= banner_.FULL_W else banner_.compact(self._hue, theme_store_.get("banner_dim"), width)
+            markup = mods_.render_markup("banner", content, width) if hooked else content
             if isinstance(markup, Grid):  # a mod drew the whole banner on cells
                 markup = "\n".join(Text.from_ansi(line).markup for line in markup.to_lines())
             self._base = Text.from_markup(markup).split("\n", allow_blank=True) if markup else []

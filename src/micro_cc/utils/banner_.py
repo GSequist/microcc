@@ -20,10 +20,25 @@ def _banner_template(c: str, dim: str) -> str:
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/] [{c}]8b[/]         [{c}]88[/]         [{c}]8b[/]       [{c}]d8[/] [bold {c}]\u00b7[/] [{c}]8b[/]         [{c}]8b[/]
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/] [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/] [{c}]88[/]         [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]a8[/][{dim}]"[/]   [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/] [{dim}]"[/][{c}]8a[/][{dim}],[/]   [{dim}],[/][{c}]aa[/]
 [{c}]88[/]      [{c}]88[/]      [{c}]88[/] [{c}]88[/]  [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/] [{c}]88[/]          [{dim}]`"[/][{c}]YbbdP[/][{dim}]"'[/]     [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/]  [{dim}]`"[/][{c}]Ybbd8[/][{dim}]"'[/]
-[{dim} italic]{TAGLINE}[/]
+{_tail(c, dim)}"""
 
-[{c}]enter[/] [{dim}]submit[/] [{dim}]\u00b7[/] [{c}]esc[/] [{dim}]interrupt[/] [{dim}]\u00b7[/] [{c}]/[/] [{dim}]commands[/]
-"""
+
+def _tail(c: str, dim: str) -> str:
+    return (f"[{dim} italic]{TAGLINE}[/]\n\n[{c}]enter[/] [{dim}]submit[/] [{dim}]\u00b7[/] [{c}]esc[/] "
+            f"[{dim}]interrupt[/] [{dim}]\u00b7[/] [{c}]/[/] [{dim}]commands[/]\n")
+
+
+FULL_W = 79  # the splash wordmark's width; narrower surfaces get compact()
+
+
+def compact(c: str, dim: str, width: int) -> str:
+    """Splash markup for a terminal narrower than the full wordmark: small wordmark, then just the name."""
+    if width >= max(len(r) for r in SMALL):
+        head = "\n".join("".join(f"[bold {c}]·[/]" if ch == "·" else f"[{c}]{ch}[/]" if ch.isalnum()
+                                 else f"[{dim}]{ch}[/]" if ch != " " else " " for ch in row) for row in SMALL)
+    else:
+        head = f"[bold {c}]microcc[/]"
+    return f"{head}\n{_tail(c, dim)}"
 
 
 def wordmark() -> list[str]:
