@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.163": [
+        "/update now sees a release the moment it is published: PyPI answers inconsistently for about 30 s after an upload, so the check asks several times and takes the newest",
+    ],
     "0.2.162": [
         "/update checks PyPI's package index the way pip does, so a release you just published is seen on the first /update instead of only the second",
     ],
