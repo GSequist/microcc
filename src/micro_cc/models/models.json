@@ -108,6 +108,24 @@
       ],
       "default_effort": "medium"
     },
+    "sonnet-5.6": {
+      "anthropic": "claude-sonnet-5-6",
+      "foundry": "claude-sonnet-5-6",
+      "litellm": "bedrock.anthropic.claude-sonnet-5-6",
+      "thinking": true,
+      "summarized_display": true,
+      "context_window": 1000000,
+      "max_output": 128000,
+      "server_fallback": true,
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
     "opus-5": {
       "anthropic": "claude-opus-5",
       "foundry": "claude-opus-5",

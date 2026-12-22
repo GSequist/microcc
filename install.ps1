@@ -1,5 +1,6 @@
 # micro-cc's bash_ tool needs a POSIX shell, so on Windows this installs inside WSL, setting WSL up first if needed.
 # MICROCC_WSL_INSTALL=1 sets WSL up without asking, =0 never does.
+# Never a bare `exit`: under `irm | iex` it closes the user's window and takes the error with it.
 $Raw = "https://raw.githubusercontent.com/GSequist/microcc/main/install.sh"
 
 # First usable non-Docker distro, or $null. wsl.exe prints UTF-16, hence the encoding swap.
@@ -47,15 +48,15 @@ $distro = Get-Distro
 if (-not $distro) {
     if (-not (Install-Wsl)) {
         Write-Host "WSL is required. Run 'wsl --install' in an admin PowerShell, reboot, then run this again."
-        exit 1
+        if ($PSCommandPath) { exit 1 }; return
     }
     if (-not (Initialize-Ubuntu)) {
         if ($script:installCode -ne 0) {
             Write-Host "WSL setup failed (code $($script:installCode)). Update Windows, make sure virtualization is on in the BIOS, or see https://aka.ms/wsl, then run this again."
         } else {
-            Write-Host "WSL is installed but needs a reboot to finish. Restart Windows, then run this command again."
+            Write-Host "Not finished yet: restart Windows, then run this command again to install Ubuntu and micro-cc."
         }
-        exit 1
+        if ($PSCommandPath) { exit 1 }; return
     }
     $distro = "Ubuntu"
 }
@@ -69,7 +70,7 @@ if ($env:MICROCC_INSTALL_SPEC) {  # tests: install a local checkout with its own
 }
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Install failed inside WSL (see output above)."
-    exit 1
+    if ($PSCommandPath) { exit 1 }; return
 }
 # `microcc` straight from PowerShell/cmd: a microcc.cmd on the user PATH. Non-fatal; an older package lacks it and
 # micro-cc retries on its next launch anyway.
