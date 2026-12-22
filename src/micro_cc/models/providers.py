@@ -50,6 +50,8 @@ def credentials(provider: str) -> tuple:
     """(base_url or None, api_key) for `provider` from its env vars and defaults."""
     p = PROVIDERS.get(provider, {})
     base_url = os.getenv(p.get("base_url_env", "")) or p.get("base_url") or None
+    if base_url and "{project}" in base_url:  # Google Cloud: project id lives in the URL path
+        base_url = base_url.replace("{project}", os.getenv(p.get("project_env", ""), ""))
     api_key = os.getenv(p.get("api_key_env", "")) or p.get("api_key", "")
     return base_url, api_key
 

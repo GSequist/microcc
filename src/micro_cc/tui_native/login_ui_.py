@@ -21,13 +21,6 @@ def on_login_picked(app, item: PanelItem) -> None:
     if provider in model_catalog.SERVICES:
         _start_login(app, provider)  # non-LLM service: keys only, no provider pin
         return
-    variants = [pid for pid, p in model_catalog.PROVIDERS.items() if p.get("variant_of") == provider]
-    if variants:
-        # e.g. Ollama → Local daemon / Ollama Cloud; picking from the sub-panel lands back here.
-        items = [PanelItem(provider, model_catalog.provider_name(provider), "local daemon")]
-        items += [PanelItem(v, model_catalog.provider_name(v), "hosted, API key") for v in variants]
-        app._option_panel.open(items, on_select=lambda it: _on_provider_picked(app, it.value))
-        return
     _on_provider_picked(app, provider)
 
 

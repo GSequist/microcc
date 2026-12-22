@@ -401,7 +401,10 @@ async def claude_loop(
                 elif block.type == "text" and block.text:
                     reply_blocks.append({"type": "text", "text": block.text})
                 elif block.type == "tool_use":
-                    reply_blocks.append({"type": "tool_use", "id": block.id, "name": block.name, "input": block.input})
+                    tool_block = {"type": "tool_use", "id": block.id, "name": block.name, "input": block.input}
+                    if block.provider_data:  # e.g. Gemini's thought signature, replayed on its own wire only
+                        tool_block["provider_data"] = block.provider_data
+                    reply_blocks.append(tool_block)
             stamp_thinking(reply_blocks, trimmed_loop_msgs, thinking_origin(model, provider, trimmed_loop_msgs, tool_schemas))
             texts = [b["text"] for b in reply_blocks if b["type"] == "text"]
 

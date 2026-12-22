@@ -15,7 +15,7 @@ import json
 from openai import AsyncOpenAI
 
 from micro_cc.models.adapters import responses
-from micro_cc.models.catalog import PROVIDERS, compat, max_output_for, resolve_effort
+from micro_cc.models.catalog import PROVIDERS, max_output_for, resolve_effort
 from micro_cc.models.client import cached_client
 from micro_cc.models.providers import credentials
 from micro_cc.models.retry import first_event_timeout, retry_call
@@ -158,7 +158,7 @@ def client_for(provider: str, alias: str, timeout=480):
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
                cache_key=None, diagnostics=None):
-    c = compat(provider)
+    c = PROVIDERS.get(provider, {}).get("compat", {})
     replay, cache_ttl = bool(c.get("replay_reasoning")), c.get("explicit_cache")
     client = client_for(provider, alias, client_timeout)
 

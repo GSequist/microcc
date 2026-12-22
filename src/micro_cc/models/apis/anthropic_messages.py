@@ -14,7 +14,7 @@ from anthropic import AsyncAnthropic, AsyncAnthropicBedrockMantle, AsyncAnthropi
 from micro_cc.models.adapters.anthropic import response as wrap_response, stream_response
 from micro_cc.models.client import CACHE_CONTROL, cached_client
 from micro_cc.models.catalog import (
-    PROVIDERS, anthropic_beta_headers, compat, fallback_params, max_output_for, resolve_effort,
+    PROVIDERS, anthropic_beta_headers, fallback_params, max_output_for, resolve_effort,
     supports_thinking, wants_summarized_display,
 )
 from micro_cc.models.providers import credentials, ensure_package, region
@@ -105,7 +105,9 @@ def build_client(provider: str, timeout, betas: list | None = None):
 
 def client_for(provider: str, alias: str, timeout=480):
     """Cached client; credentials are in the key so a refreshed OAuth token builds a fresh one."""
-    betas = anthropic_beta_headers(alias) if compat(provider).get("betas") else []
+    betas = []
+    if PROVIDERS.get(provider, {}).get("compat", {}).get("betas"):
+        betas = [*anthropic_beta_headers(alias), "thinking-binding-controls-2026-08-01"]  # unlocks thinking.block_binding
     project = os.getenv(PROVIDERS.get(provider, {}).get("project_env", ""))
     key = ("anthropic", provider, timeout, tuple(betas), credentials(provider), region(provider), project)
     return cached_client(key, lambda: build_client(provider, timeout, betas))
@@ -150,14 +152,24 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
                 if not (isinstance(b, dict) and b.get("type") == "thinking" and not b.get("signature"))
                 and not (isinstance(b, dict) and b.get("type") == "redacted_thinking" and not b.get("data"))
             ]
+            # Tool blocks are rebuilt from the fields the API accepts: history carries extras (provider_data) that 400 here.
             # Ids another wire minted ("functions.bash_:0", "") fail ^[a-zA-Z0-9_-]+$ and would 400 every later turn.
-            content = [
-                {**b, "id": _BAD_ID_CHARS.sub("_", b.get("id") or "") or "toolu_unknown"}
-                if isinstance(b, dict) and b.get("type") == "tool_use" else
-                {**b, "tool_use_id": _BAD_ID_CHARS.sub("_", b.get("tool_use_id") or "") or "toolu_unknown"}
-                if isinstance(b, dict) and b.get("type") == "tool_result" else b
-                for b in content
-            ]
+            sent = []
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    sent.append({"type": "tool_use", "id": _BAD_ID_CHARS.sub("_", b.get("id") or "") or "toolu_unknown",
+                                 "name": b.get("name", ""), "input": b.get("input", {})})
+                elif isinstance(b, dict) and b.get("type") == "tool_result":
+                    tr = {"type": "tool_result", "content": b.get("content", ""),
+                          "tool_use_id": _BAD_ID_CHARS.sub("_", b.get("tool_use_id") or "") or "toolu_unknown"}
+                    if "is_error" in b:
+                        tr["is_error"] = b["is_error"]
+                    if "cache_control" in b:
+                        tr["cache_control"] = b["cache_control"]
+                    sent.append(tr)
+                else:
+                    sent.append(b)
+            content = sent
         messages.append({"role": role, "content": content})
 
     # Two rolling breakpoints: the tail (the next call's hit), and the row before the latest reply, the previous call's
@@ -180,7 +192,7 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
                cache_key=None, diagnostics=None):
-    betas_on = bool(compat(provider).get("betas"))
+    betas_on = bool(PROVIDERS.get(provider, {}).get("compat", {}).get("betas"))
     oauth = PROVIDERS.get(provider, {}).get("auth") == "oauth"
     # A venv rebuild may have dropped the optional dependency; reinstall it before building the client.
     missing = await asyncio.to_thread(ensure_package, provider) if PROVIDERS.get(provider, {}).get("package") else None
@@ -209,6 +221,8 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     params["max_tokens"] = max_tokens or max_output_for(alias) or FALLBACK_MAX_TOKENS
     if thinking and supports_thinking(alias):
         params["thinking"] = {"type": "adaptive"}
+        if betas_on:  # backstop to drop_foreign_thinking: drop stale thinking instead of a 400
+            params["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
         if wants_summarized_display(alias):
             params["thinking"]["display"] = "summarized"
         effort = resolve_effort(alias, reasoning_effort)
@@ -216,7 +230,7 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
             params["output_config"] = {"effort": effort}
     params["messages"] = messages
     params["stream"] = stream
-    if diagnostics is not None and compat(provider).get("diagnostics"):
+    if diagnostics is not None and PROVIDERS.get(provider, {}).get("compat", {}).get("diagnostics"):
         params["diagnostics"] = diagnostics  # direct API and Foundry; Bedrock/Vertex reject it
 
     def decode(raw):

@@ -100,6 +100,8 @@ class AnthropicFamilyTests(unittest.IsolatedAsyncioTestCase):
                     @staticmethod
                     def create(**params):
                         seen[current] = {k: params[k] for k in ("messages", "system", "thinking")}
+                        # drop_block is sent only where betas are (direct API); everything else must match
+                        seen[current]["thinking"] = {k: v for k, v in params["thinking"].items() if k != "block_binding"}
 
         for current in ("anthropic", "foundry", "bedrock", "vertex"):
             think = {"type": "thinking", "thinking": "why", "signature": "SIG", "id": ""}

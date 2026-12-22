@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "default_model": "sonnet-5.5",
-  "routing": ["ollama", "ollama-cloud", "claude-code", "anthropic", "foundry", "litellm", "openrouter", "openai", "bedrock", "vertex", "azure", "groq", "deepseek", "xai", "together", "fireworks"],
+  "routing": ["ollama", "ollama-cloud", "claude-code", "anthropic", "foundry", "litellm", "openrouter", "openai", "bedrock", "vertex", "azure", "groq", "deepseek", "xai", "together", "fireworks", "google-cloud", "gemini"],
   "services": {
     "web_search": {
       "name": "Web search (SerpAPI)",
@@ -125,7 +125,6 @@
       "requires": ["AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY"],
       "base_url_env": "AZURE_OPENAI_BASE_URL",
       "api_key_env": "AZURE_OPENAI_API_KEY",
-      "free_text": true,
       "model_env": "AZURE_OPENAI_DEPLOYMENT",
       "login": {
         "AZURE_OPENAI_BASE_URL": "Azure OpenAI v1 endpoint, e.g.\n  https://YOUR-RESOURCE.openai.azure.com/openai/v1/",
@@ -144,16 +143,21 @@
       "base_url_env": "OPENROUTER_BASE_URL",
       "base_url": "https://openrouter.ai/api/v1",
       "api_key_env": "OPENROUTER_API_KEY",
-      "free_text": true,
       "model_env": "OPENROUTER_MODEL",
       "login": {
         "OPENROUTER_API_KEY": "Paste OPENROUTER_API_KEY (openrouter.ai/keys)",
         "OPENROUTER_MODEL": "Model slug, author/name — copy exactly from openrouter.ai/models\ne.g. qwen/qwen3-235b-a22b-thinking-2507, deepseek/deepseek-chat,\n  z-ai/glm-4.6, moonshotai/kimi-k2"
       },
       "first_event_timeout": 180,
+      "headers": {
+        "HTTP-Referer": "https://microcc.xyz",
+        "X-OpenRouter-Title": "microcc"
+      },
       "compat": {
         "reasoning": "openrouter",
-        "cache_control": true
+        "cache_control": true,
+        "session_id": true,
+        "default_trim_budget": 1000000
       }
     },
     "groq": {
@@ -162,7 +166,6 @@
       "requires": ["GROQ_API_KEY"],
       "base_url": "https://api.groq.com/openai/v1",
       "api_key_env": "GROQ_API_KEY",
-      "free_text": true,
       "model_env": "GROQ_MODEL",
       "login": {
         "GROQ_API_KEY": "Paste GROQ_API_KEY (console.groq.com/keys)",
@@ -180,7 +183,6 @@
       "requires": ["DEEPSEEK_API_KEY"],
       "base_url": "https://api.deepseek.com",
       "api_key_env": "DEEPSEEK_API_KEY",
-      "free_text": true,
       "model_env": "DEEPSEEK_MODEL",
       "login": {
         "DEEPSEEK_API_KEY": "Paste DEEPSEEK_API_KEY (platform.deepseek.com/api_keys)",
@@ -198,7 +200,6 @@
       "requires": ["XAI_API_KEY"],
       "base_url": "https://api.x.ai/v1",
       "api_key_env": "XAI_API_KEY",
-      "free_text": true,
       "model_env": "XAI_MODEL",
       "login": {
         "XAI_API_KEY": "Paste XAI_API_KEY (console.x.ai)",
@@ -216,7 +217,6 @@
       "requires": ["TOGETHER_API_KEY"],
       "base_url": "https://api.together.xyz/v1",
       "api_key_env": "TOGETHER_API_KEY",
-      "free_text": true,
       "model_env": "TOGETHER_MODEL",
       "login": {
         "TOGETHER_API_KEY": "Paste TOGETHER_API_KEY (api.together.ai/settings/api-keys)",
@@ -234,7 +234,6 @@
       "requires": ["FIREWORKS_API_KEY"],
       "base_url": "https://api.fireworks.ai/inference/v1",
       "api_key_env": "FIREWORKS_API_KEY",
-      "free_text": true,
       "model_env": "FIREWORKS_MODEL",
       "login": {
         "FIREWORKS_API_KEY": "Paste FIREWORKS_API_KEY (fireworks.ai/account/api-keys)",
@@ -247,13 +246,12 @@
       }
     },
     "ollama": {
-      "name": "Ollama",
+      "name": "Ollama (local)",
       "api": "openai-chat",
       "requires": ["OLLAMA_BASE_URL"],
       "base_url_env": "OLLAMA_BASE_URL",
       "base_url": "http://localhost:11434/v1",
       "api_key": "ollama",
-      "free_text": true,
       "model_env": "OLLAMA_MODEL",
       "login": {
         "OLLAMA_BASE_URL": "Ollama daemon URL.\nRequires the Ollama CLI + daemon running locally:\n  brew install ollama && brew services start ollama\nEnter for default: http://localhost:11434/v1\n(only change this if Ollama runs on another host/port)",
@@ -263,17 +261,16 @@
       },
       "first_event_timeout": 180,
       "compat": {
-        "reasoning": "ollama"
+        "reasoning": "ollama",
+        "local_window": true
       }
     },
     "ollama-cloud": {
       "name": "Ollama Cloud",
-      "variant_of": "ollama",
       "api": "openai-chat",
       "requires": ["OLLAMA_API_KEY"],
       "base_url": "https://ollama.com/v1",
       "api_key_env": "OLLAMA_API_KEY",
-      "free_text": true,
       "model_env": "OLLAMA_CLOUD_MODEL",
       "login": {
         "OLLAMA_API_KEY": "Paste OLLAMA_API_KEY (ollama.com/settings/keys)\nRuns on Ollama's servers — no local daemon or pull needed",
@@ -282,6 +279,55 @@
       "first_event_timeout": 180,
       "compat": {
         "reasoning": "ollama"
+      }
+    },
+    "google-cloud": {
+      "name": "Google Cloud (Gemini)",
+      "api": "openai-chat",
+      "requires": ["GOOGLE_CLOUD_API_KEY", "GOOGLE_CLOUD_PROJECT"],
+      "base_url": "https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi",
+      "api_key_env": "GOOGLE_CLOUD_API_KEY",
+      "project_env": "GOOGLE_CLOUD_PROJECT",
+      "min_version": "0.2.164",
+      "login": {
+        "GOOGLE_CLOUD_API_KEY": "Paste a Google Cloud API key bound to a service account (starts with AQ.)\nconsole → Gemini Platform → API keys. An AIza... key is AI Studio: pick Gemini (AI Studio) instead",
+        "GOOGLE_CLOUD_PROJECT": "Google Cloud project id the key belongs to"
+      },
+      "first_event_timeout": 180,
+      "compat": {
+        "reasoning": "gemini",
+        "api_key_header": "x-goog-api-key"
+      }
+    },
+    "gemini": {
+      "name": "Gemini (AI Studio)",
+      "api": "openai-chat",
+      "requires": ["GEMINI_API_KEY"],
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "api_key_env": "GEMINI_API_KEY",
+      "min_version": "0.2.164",
+      "login": {
+        "GEMINI_API_KEY": "Paste GEMINI_API_KEY (aistudio.google.com/apikey)"
+      },
+      "first_event_timeout": 180,
+      "compat": {
+        "reasoning": "gemini"
+      }
+    },
+    "mistral": {
+      "name": "Mistral",
+      "api": "openai-chat",
+      "requires": ["MISTRAL_API_KEY"],
+      "base_url": "https://api.mistral.ai/v1/",
+      "api_key_env": "MISTRAL_API_KEY",
+      "min_version": "0.2.164",
+      "login": {
+        "MISTRAL_API_KEY": "Paste MISTRAL_API_KEY"
+      },
+      "first_event_timeout": 180,
+      "compat": {
+        "reasoning": "mistral",
+        "prompt_cache_key": true
       }
     }
   },
@@ -319,6 +365,24 @@
         "litellm": "bedrock.anthropic.claude-sonnet-5-5",
         "bedrock": "anthropic.claude-sonnet-5-5",
         "vertex": "claude-sonnet-5-5"
+      }
+    },
+    "sonnet-5.6": {
+      "name": "Claude Sonnet 5.6",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "reasoning": {
+        "levels": ["low", "medium", "high", "xhigh", "max"],
+        "default": "medium",
+        "summarized": true
+      },
+      "server_fallback": true,
+      "ids": {
+        "anthropic": "claude-sonnet-5-6",
+        "foundry": "claude-sonnet-5-6",
+        "litellm": "bedrock.anthropic.claude-sonnet-5-6",
+        "bedrock": "anthropic.claude-sonnet-5-6",
+        "vertex": "claude-sonnet-5-6"
       }
     },
     "opus-5": {
@@ -437,86 +501,6 @@
         "bedrock": "anthropic.claude-haiku-5-5"
       }
     },
-    "gpt-5.6-terra": {
-      "name": "GPT-5.6 Terra",
-      "context_window": 1050000,
-      "max_output": 128000,
-      "reasoning": {
-        "levels": ["minimal", "low", "medium", "high"],
-        "default": "medium"
-      },
-      "ids": {
-        "litellm": {
-          "id": "openai.gpt-5.6-terra",
-          "api": "openai-responses"
-        },
-        "openai": "gpt-5.6-terra"
-      }
-    },
-    "gpt-5.6-luna": {
-      "name": "GPT-5.6 Luna",
-      "context_window": 1050000,
-      "max_output": 128000,
-      "reasoning": {
-        "levels": ["minimal", "low", "medium", "high"],
-        "default": "medium"
-      },
-      "ids": {
-        "litellm": {
-          "id": "openai.gpt-5.6-luna",
-          "api": "openai-responses"
-        },
-        "openai": "gpt-5.6-luna"
-      }
-    },
-    "gpt-5.6-sol": {
-      "name": "GPT-5.6 Sol",
-      "context_window": 1050000,
-      "max_output": 128000,
-      "reasoning": {
-        "levels": ["minimal", "low", "medium", "high"],
-        "default": "medium"
-      },
-      "ids": {
-        "litellm": {
-          "id": "openai.gpt-5.6-sol",
-          "api": "openai-responses"
-        },
-        "openai": "gpt-5.6-sol"
-      }
-    },
-    "gpt-6-astra": {
-      "name": "GPT-6 Astra",
-      "context_window": 1050000,
-      "max_output": 128000,
-      "reasoning": {
-        "levels": ["minimal", "low", "medium", "high"],
-        "default": "medium"
-      },
-      "ids": {
-        "litellm": {
-          "id": "openai.gpt-6-astra",
-          "api": "openai-responses"
-        },
-        "openai": "gpt-6-astra"
-      }
-    },
-    "gpt-6-sol": {
-      "name": "GPT-6 Sol",
-      "context_window": 1050000,
-      "max_output": 128000,
-      "reasoning": {
-        "levels": ["minimal", "low", "medium", "high"],
-        "default": "medium"
-      },
-      "ids": {
-        "litellm": {
-          "id": "openai.gpt-6-sol",
-          "api": "openai-responses"
-        },
-        "openai": "gpt-6-sol"
-      }
-    },
     "gpt-6-luna": {
       "name": "GPT-6 Luna",
       "context_window": 1050000,
@@ -549,6 +533,22 @@
         "openai": "gpt-6.1-sol"
       }
     },
+    "gpt-6.2-sol": {
+      "name": "GPT-6.2 Sol",
+      "context_window": 1050000,
+      "max_output": 128000,
+      "reasoning": {
+        "levels": ["minimal", "low", "medium", "high"],
+        "default": "medium"
+      },
+      "ids": {
+        "litellm": {
+          "id": "openai.gpt-6.2-sol",
+          "api": "openai-responses"
+        },
+        "openai": "gpt-6.2-sol"
+      }
+    },
     "gpt-6.3-astra": {
       "name": "GPT-6.3 Astra",
       "context_window": 1050000,
@@ -563,6 +563,74 @@
           "api": "openai-responses"
         },
         "openai": "gpt-6.3-astra"
+      }
+    },
+    "gemini-helium": {
+      "name": "Gemini Helium",
+      "min_version": "0.2.164",
+      "context_window": 1048576,
+      "max_output": 65536,
+      "reasoning": {
+        "levels": ["minimal", "low", "medium", "high", "xhigh"],
+        "default": "high"
+      },
+      "ids": {
+        "gemini": "gemini-helium",
+        "google-cloud": "google/gemini-helium"
+      }
+    },
+    "gemini-4-carbon": {
+      "name": "Gemini 4 Carbon",
+      "min_version": "0.2.164",
+      "context_window": 1048576,
+      "max_output": 65536,
+      "reasoning": {
+        "levels": ["low", "medium", "high"],
+        "default": "medium"
+      },
+      "ids": {
+        "gemini": "gemini-4-carbon",
+        "google-cloud": "google/gemini-4-carbon"
+      }
+    },
+    "gemini-4-neon": {
+      "name": "Gemini 4 Neon",
+      "min_version": "0.2.164",
+      "context_window": 1048576,
+      "max_output": 65536,
+      "reasoning": {
+        "levels": ["low", "medium", "high", "xhigh"],
+        "default": "high"
+      },
+      "ids": {
+        "gemini": "gemini-4-neon",
+        "google-cloud": "google/gemini-4-neon"
+      }
+    },
+    "mistral-5-0-nano": {
+      "name": "Mistral 5 Nano",
+      "min_version": "0.2.164",
+      "context_window": 1000000,
+      "max_output": 256000,
+      "reasoning": {
+        "levels": ["low", "medium", "high"],
+        "default": "high"
+      },
+      "ids": {
+        "mistral": "mistral-5-0-nano"
+      }
+    },
+    "mistral-5-0-flash": {
+      "name": "Mistral 5 Flash",
+      "min_version": "0.2.164",
+      "context_window": 1000000,
+      "max_output": 256000,
+      "reasoning": {
+        "levels": ["low", "medium", "high"],
+        "default": "high"
+      },
+      "ids": {
+        "mistral": "mistral-5-0-flash"
       }
     }
   }

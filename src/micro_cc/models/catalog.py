@@ -1,6 +1,51 @@
 """Model catalog (catalog.json schema 2): providers, models, login prompts.
 
 Layers merge key by key, later wins: packaged, remote cache, legacy models.json, user catalog.json.
+build_catalog() validates each layer (unknown keys dropped) and exports PROVIDERS, MODELS, ROUTING, SERVICES.
+
+catalog.json fields, * = required for a new entry, -> where it is read:
+
+providers.<id>
+  name*            label in /login, /models                 -> provider_name()
+  api*             wire: anthropic-messages | openai-chat | openai-responses -> resolve() -> client.py picks apis/<api>.py
+  requires         env vars that must be set to count as logged in -> providers.is_configured / active_provider
+  login            {ENV_VAR: prompt}, asked in order by /login -> login_sequence / login_prompt; written by apply_login
+  api_key_env      env var holding the key                   -> providers.credentials
+  api_key          fixed key when there is none (Ollama)      -> providers.credentials
+  base_url         endpoint; "{project}" is filled from project_env -> providers.credentials
+  base_url_env     env var that overrides base_url           -> providers.credentials
+  project_env      env var with a cloud project id           -> providers.credentials, anthropic_messages (Vertex)
+  region, region_env  default region, env override           -> providers.region (Bedrock, Vertex)
+  client           bedrock | vertex: Anthropic SDK platform client -> anthropic_messages.build_client
+  auth             oauth: Claude Code subscription login     -> login_ui_, anthropic_messages
+  package          {import, pip}: optional SDK installed at /login -> providers.ensure_package
+  headers          extra HTTP headers on every request       -> openai_chat.client_for
+  model_env        no catalog models: the user types the model id, kept in this env var -> models_for / usable_model / providers.default_model / login_ui_
+  ids_from         reuse another provider's model ids        -> resolve / models_for
+  first_event_timeout  seconds before a silent stream is retried -> each apis/*.call
+  min_version      hidden on older micro-cc (remote/user layers only) -> build_catalog
+  compat           per-provider quirks; api is the wire format, shared by every provider that speaks it; compat is one host's deviations from that format.
+    reasoning        openai-chat dialect: litellm | openrouter | ollama | gemini | mistral | read -> openai_chat, adapters/chat  - read means: send nothing special, then look for reasoning_content or reasoning in the reply.
+    cache_control    send Anthropic cache breakpoints        -> openai_chat
+    omit_max_tokens  let the provider pick the output cap    -> openai_chat
+    betas            anthropic-beta headers (1M ctx, fallback) -> anthropic_messages, openai_chat
+    diagnostics      ask Anthropic why the cache missed      -> anthropic_messages
+    replay_reasoning, explicit_cache  Responses API replay and cache TTL -> openai_responses
+    api_key_header   send the key in this header, not Bearer (Google Cloud) -> openai_chat.client_for
+    session_id       sticky routing by conversation (OpenRouter) -> openai_chat
+    prompt_cache_key send the conversation's cache key as prompt_cache_key (Mistral) -> openai_chat
+    local_window     window/output cap from OLLAMA_* env (local Ollama) -> openai_chat, effective_trim_budget
+    default_trim_budget  history budget for unregistered models -> trim_budget_for
+
+models.<alias>
+  ids*             {provider: model_id} or {provider: {id, api}} (api overrides the provider's) -> resolve
+  context_window*, max_output*  token limits; drive history trimming -> trim_budget_for, max_output_for
+  name             label in /models
+  reasoning        null = no thinking, else {levels, default, summarized} -> effort_levels_for, resolve_effort
+  server_fallback  Anthropic server-side fallback beta       -> anthropic_beta_headers, fallback_params
+  min_version      hidden on older micro-cc (remote/user layers only) -> _check_model
+
+top level: schema (2), default_model, routing (provider order when MICROCC_PROVIDER is unset), services (non-LLM logins).
 """
 
 import json
@@ -142,8 +187,8 @@ def _check_reasoning(v):
     return out
 
 
-def _check_model(e) -> dict:
-    """Validated fields of one model entry (unknown keys dropped); raises ValueError."""
+def _check_model(e, gate: bool = True) -> dict:
+    """Validated fields of one model entry (unknown keys dropped); raises ValueError. gate=False skips min_version."""
     if not isinstance(e, dict):
         raise ValueError("not an object")
     out = {}
@@ -164,7 +209,7 @@ def _check_model(e) -> dict:
         elif k == "min_version":
             if not isinstance(v, str):
                 raise ValueError("min_version must be a string")
-            if _parse_version(v) > _running_version():
+            if _parse_version(v) > _running_version() and gate:
                 raise ValueError(f"needs micro-cc >= {v}")
             continue
         else:
@@ -173,21 +218,22 @@ def _check_model(e) -> dict:
     return out
 
 
-def validate_catalog(doc) -> tuple:
-    """(entries, default_model, skipped) from one document; bad entries are skipped, not the file."""
+def validate_catalog(doc, gate: bool = True) -> tuple:
+    """(entries, default_model, skipped) from one document; bad entries are skipped, not the file.
+    gate=False (the packaged catalog, which ships with this code) ignores min_version."""
     if not isinstance(doc, dict) or not isinstance(doc.get("models", {}), dict):
         return {}, None, ["malformed document"]
     entries, skipped = {}, []
     for alias, e in doc.get("models", {}).items():
         try:
-            entries[alias] = _check_model(e)
+            entries[alias] = _check_model(e, gate)
         except ValueError as err:
             skipped.append(f"{alias}: {err}")
     default = doc.get("default_model")
     return entries, default if isinstance(default, str) else None, skipped
 
 
-_PROVIDER_STR = ("name", "variant_of", "base_url", "base_url_env", "api_key_env", "api_key", "ids_from", "model_env",
+_PROVIDER_STR = ("name", "base_url", "base_url_env", "api_key_env", "api_key", "ids_from", "model_env",
                  "region", "region_env", "project_env")
 CLIENTS = ("bedrock", "vertex")
 
@@ -206,8 +252,6 @@ def _check_provider(p) -> dict:
     pkg = p.get("package")
     if isinstance(pkg, dict) and isinstance(pkg.get("import"), str) and isinstance(pkg.get("pip"), str):
         out["package"] = {"import": pkg["import"], "pip": pkg["pip"]}
-    if isinstance(p.get("free_text"), bool):
-        out["free_text"] = p["free_text"]
     if isinstance(p.get("requires"), list) and all(isinstance(x, str) for x in p["requires"]):
         out["requires"] = p["requires"]
     if isinstance(p.get("login"), dict) and all(isinstance(v, str) for v in p["login"].values()):
@@ -215,6 +259,8 @@ def _check_provider(p) -> dict:
     t = p.get("first_event_timeout")
     if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
         out["first_event_timeout"] = t
+    if isinstance(p.get("headers"), dict) and all(isinstance(v, str) for v in p["headers"].values()):
+        out["headers"] = p["headers"]
     if isinstance(p.get("compat"), dict):
         out["compat"] = {k: v for k, v in p["compat"].items() if isinstance(v, (str, bool, int, float))}
     return out
@@ -252,7 +298,8 @@ def build_catalog() -> dict:
     models, options, default = {}, [], None
     providers, routing, services = {}, [], {}
     for name, doc in _read_layers(status):
-        entries, layer_default, skipped = validate_catalog(doc)
+        # min_version guards old installs against newer remote/user catalogs; packaged always matches its code.
+        entries, layer_default, skipped = validate_catalog(doc, gate=name != "packaged")
         status["skipped"] += [f"{name} {s}" for s in skipped]
         for alias, fields in entries.items():
             if alias in models:
@@ -266,6 +313,15 @@ def build_catalog() -> dict:
             default = layer_default
 
         for pid, p in (doc.get("providers") if isinstance(doc.get("providers"), dict) else {}).items():
+            # A provider newer than this install would show in /login but run on code that can't speak it.
+            needs = p.get("min_version") if isinstance(p, dict) else None
+            try:
+                too_new = isinstance(needs, str) and _parse_version(needs) > _running_version()
+            except ValueError:
+                too_new = True
+            if too_new and name != "packaged":
+                status["skipped"].append(f"{name} provider {pid}: needs micro-cc >= {needs}")
+                continue
             fields = _check_provider(p)
             if pid in providers:
                 _merge(providers[pid], fields)
@@ -294,7 +350,7 @@ def build_catalog() -> dict:
 
 # What shipped with this version; tests compare layers against it.
 _PACKAGED_DOC = _read_layer(PACKAGED_PATH)[0] or {}
-_BUILTIN_MODELS, _BUILTIN_DEFAULT, _ = validate_catalog(_PACKAGED_DOC)
+_BUILTIN_MODELS, _BUILTIN_DEFAULT, _ = validate_catalog(_PACKAGED_DOC, gate=False)
 _BUILTIN_OPTIONS = list(_BUILTIN_MODELS)
 
 _CATALOG = build_catalog()
@@ -307,10 +363,6 @@ CATALOG_STATUS = _CATALOG["status"]
 
 def provider_name(provider: str) -> str:
     return PROVIDERS.get(provider, {}).get("name", provider)
-
-
-def compat(provider: str) -> dict:
-    return PROVIDERS.get(provider, {}).get("compat", {})
 
 
 def login_sequence(pid: str) -> list:
@@ -328,7 +380,7 @@ def login_prompt(key: str) -> str:
 def models_for(provider: str, current_model: str | None) -> list:
     """Aliases the provider serves; free-text providers (Ollama, OpenRouter) only offer the current model."""
     p = PROVIDERS.get(provider, {})
-    if p.get("free_text"):
+    if p.get("model_env"):
         return [current_model] if current_model else []
     key = p.get("ids_from", provider)
     return [alias for alias in MODEL_OPTIONS if key in MODELS[alias].get("ids", {})]
@@ -337,7 +389,7 @@ def models_for(provider: str, current_model: str | None) -> list:
 def usable_model(alias: str | None, provider: str) -> tuple:
     """(alias to run, replaced). A saved alias the catalog no longer serves falls back to DEFAULT_MODEL."""
     p = PROVIDERS.get(provider, {})
-    if p.get("free_text") or not alias or p.get("ids_from", provider) in MODELS.get(alias, {}).get("ids", {}):
+    if p.get("model_env") or not alias or p.get("ids_from", provider) in MODELS.get(alias, {}).get("ids", {}):
         return alias, False
     return DEFAULT_MODEL, True
 
@@ -412,8 +464,6 @@ SUMMARY_CAP_FRACTION = 0.10
 # Floor, and the fallback for aliases the catalog doesn't know.
 DEFAULT_TRIM_BUDGET = 100_000
 
-# Fallback for unregistered aliases on free-text providers that serve big-context models.
-PROVIDER_DEFAULT_TRIM_BUDGET = {"openrouter": 1_000_000}
 
 # Ollama sizes its own window from OLLAMA_NUM_CTX; small windows need a smaller reserve and floor.
 OLLAMA_PROMPT_RESERVE = 6000  # History only; system, tools, context uncounted
@@ -430,7 +480,8 @@ def trim_budget_for(alias: str, provider: str | None = None) -> int:
     entry = MODELS.get(alias)
     window = entry.get("context_window") if entry else None
     if not window:
-        return PROVIDER_DEFAULT_TRIM_BUDGET.get(provider, DEFAULT_TRIM_BUDGET)
+        # compat.default_trim_budget: free-text providers (OpenRouter) whose unregistered models have big windows.
+        return PROVIDERS.get(provider, {}).get("compat", {}).get("default_trim_budget", DEFAULT_TRIM_BUDGET)
     return max(DEFAULT_TRIM_BUDGET, window - entry.get("max_output", 0) - PROMPT_RESERVE)
 
 
@@ -442,7 +493,7 @@ def effective_trim_budget(alias: str, provider: str | None = None) -> int:
     if provider is None:
         from micro_cc.models.providers import active_provider
         provider = active_provider()
-    if provider == "ollama":
+    if PROVIDERS.get(provider, {}).get("compat", {}).get("local_window"):
         return ollama_trim_budget()
     return trim_budget_for(alias, provider)
 

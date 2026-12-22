@@ -20,6 +20,8 @@ class ContentBlock:
     id: str = ""
     # JSONDecodeError message when streamed tool args don't parse; input stays {}, id/name kept for an is_error result.
     parse_error: str = ""
+    # Wire-specific state, namespaced by vendor, replayed only on that wire: {"google": {"thought_signature": "..."}}.
+    provider_data: dict = field(default_factory=dict)
 
 
 class Usage(TypedDict, total=False):

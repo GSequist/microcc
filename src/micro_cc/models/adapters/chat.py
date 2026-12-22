@@ -10,14 +10,10 @@ from typing import Literal
 
 from micro_cc.models.types import ContentBlock, Response, ResponseStream, Usage
 
-Reasoning = Literal["none", "litellm", "ollama", "openrouter", "read"]
+Reasoning = Literal["none", "litellm", "ollama", "openrouter", "read", "gemini", "mistral"]
 
 
 _STOP = {"length": "max_tokens", "stop": "end_turn", "tool_calls": "tool_use"}
-
-
-def _field(obj, key):
-    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
 def _reasoning_text(obj, reasoning: Reasoning) -> str:
@@ -59,28 +55,44 @@ def response(raw, *, reasoning: Reasoning = "none") -> Response:
     if thinking_blocks:
         # Every signed block, in order: replaying only some of them breaks the chain of the rest.
         for tb in thinking_blocks:
-            if _field(tb, "type") == "redacted_thinking":
-                blocks.append(ContentBlock(type="redacted_thinking", data=_field(tb, "data") or ""))
+            if tb.get("type") == "redacted_thinking":
+                blocks.append(ContentBlock(type="redacted_thinking", data=tb.get("data") or ""))
             else:
-                blocks.append(ContentBlock(type="thinking", thinking=_field(tb, "thinking") or "",
-                                           signature=_field(tb, "signature") or ""))
+                blocks.append(ContentBlock(type="thinking", thinking=tb.get("thinking") or "",
+                                           signature=tb.get("signature") or ""))
     else:
         text = _reasoning_text(msg, reasoning)
         if text:
             blocks.append(ContentBlock(type="thinking", thinking=text))
 
-    if msg.content:
+    if isinstance(msg.content, list):
+        for chunk in msg.content:
+            if chunk["type"] == "thinking":
+                thinking_chunks = ""
+                for tchunk in chunk["thinking"]:
+                    thinking_chunks += tchunk["text"]
+                blocks.append(ContentBlock(type="thinking", thinking=thinking_chunks or ""))
+            if chunk["type"] == "text":
+                blocks.append(ContentBlock(type="text", text=chunk["text"] or ""))
+
+    elif isinstance(msg.content, str) and msg.content:  # "" comes with tool calls
         blocks.append(ContentBlock(type="text", text=msg.content))
+
     for tc in msg.tool_calls or []:
         parse_error = ""
         try:
-            args = json.loads(tc.function.arguments)
+            args = tc.function.arguments
+            if not isinstance(args, dict):  # Mistral's schema also allows a JSON object
+                args = json.loads(args)
         except (json.JSONDecodeError, TypeError) as e:
             args = {}
             parse_error = str(e)
+        # Gemini: thought signature on the first call of a step, under extra_content.google; must be replayed.
+        google = ((getattr(tc, "model_extra", None) or {}).get("extra_content") or {}).get("google") or {}
         blocks.append(ContentBlock(
             type="tool_use", name=tc.function.name, input=args, parse_error=parse_error,
             id=tc.id or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
+            provider_data={"google": google} if google.get("thought_signature") else {},
         ))
     finish = getattr(raw.choices[0], "finish_reason", None) or ""
     return Response(content=blocks, usage=_usage(raw), stop_reason=_STOP.get(finish, finish))
@@ -103,29 +115,46 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
         finish = getattr(chunk.choices[0], "finish_reason", None) or finish
         delta = chunk.choices[0].delta
         if delta.content:
-            text += delta.content
-            yield {"type": "text_delta", "text": delta.content}
+            if isinstance(delta.content, list):
+                for dc in delta.content:
+                    if dc["type"] == "thinking":
+                        for t in dc["thinking"]:
+                            thinking += t["text"]
+                            yield {"type": "thinking_delta", "thinking": t["text"]}
+                    if dc["type"] == "text":
+                        text += dc["text"]
+                        yield {"type": "text_delta", "text": dc["text"]}
+            else:
+                text += delta.content
+                yield {"type": "text_delta", "text": delta.content}
         rc = _reasoning_text(delta, reasoning)
         if rc:
             thinking += rc
             yield {"type": "thinking_delta", "thinking": rc}
         if reasoning == "litellm":
             for tb in getattr(delta, "thinking_blocks", None) or []:
-                if _field(tb, "signature"):
-                    signed.append(ContentBlock(type="thinking", thinking=_field(tb, "thinking") or "",
-                                               signature=_field(tb, "signature")))
-                elif _field(tb, "type") == "redacted_thinking" and _field(tb, "data"):
-                    signed.append(ContentBlock(type="redacted_thinking", data=_field(tb, "data")))
+                if tb.get("signature"):
+                    signed.append(ContentBlock(type="thinking", thinking=tb.get("thinking") or "",
+                                               signature=tb.get("signature")))
+                elif tb.get("type") == "redacted_thinking" and tb.get("data"):
+                    signed.append(ContentBlock(type="redacted_thinking", data=tb.get("data")))
         for tc in delta.tool_calls or []:
-            if tc.index not in tool_calls:
-                tool_calls[tc.index] = {
-                    "id": tc.id or "",
-                    "name": tc.function.name if tc.function else "",
-                    "args": "",
-                }
-                yield {"type": "tool_use_start", "name": tool_calls[tc.index]["name"]}
+            # OpenAI streams one call over many chunks, each with its index: that is the slot.
+            key = tc.index
+            if key is None:
+                # Gemini sends each call whole and has no index: open the next free slot.
+                key = len(tool_calls)
+            if key not in tool_calls:
+                tool_calls[key] = {"id": tc.id or "", "name": tc.function.name if tc.function else "", "args": "", "google": {}}
+                yield {"type": "tool_use_start", "name": tool_calls[key]["name"]}
+            google = ((getattr(tc, "model_extra", None) or {}).get("extra_content") or {}).get("google") or {}
+            if google.get("thought_signature"):
+                tool_calls[key]["google"] = google
             if tc.function and tc.function.arguments:
-                tool_calls[tc.index]["args"] += tc.function.arguments
+                piece = tc.function.arguments
+                if isinstance(piece, dict):
+                    piece = json.dumps(piece)
+                tool_calls[key]["args"] += piece
 
     blocks = []
     if signed:
@@ -155,6 +184,7 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
         blocks.append(ContentBlock(
             type="tool_use", name=tc["name"], input=args, parse_error=parse_error,
             id=tc["id"] or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
+            provider_data={"google": tc["google"]} if tc["google"] else {},
         ))
     result = Response(content=blocks, usage=usage, stop_reason=_STOP.get(finish, finish))
     yield {"type": "response", "response": result, "usage": usage}

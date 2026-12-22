@@ -4,9 +4,14 @@
   litellm     Anthropic thinking params via extra_body, signed thinking_blocks replayed
   openrouter  unified `reasoning` param, plain `reasoning` text replayed
   ollama      `think` flag plus options.num_ctx from env, thinking never replayed
+  gemini      top-level reasoning_effort; tool-call thought signatures (extra_content.google) replayed
+  mistral     top-level reasoning_effort; reply content is a list of typed chunks (thinking, text) when reasoning is on
   read        nothing requested or replayed; reasoning_content/reasoning shown if returned
 `compat.cache_control` sends Anthropic cache breakpoints (LiteLLM -> Bedrock; OpenRouter -> Claude, Gemini, Qwen).
 `compat.omit_max_tokens` lets the provider pick the output cap for models the catalog doesn't know.
+
+Shape being sent out:
+
 """
 
 import json
@@ -16,7 +21,7 @@ from openai import AsyncOpenAI
 
 from micro_cc.models.adapters import chat
 from micro_cc.models.catalog import (
-    PROVIDERS, anthropic_beta_headers, compat, max_output_for, resolve_effort, supports_thinking,
+    PROVIDERS, anthropic_beta_headers, max_output_for, resolve_effort, supports_thinking,
     wants_summarized_display,
 )
 from micro_cc.models.client import CACHE_CONTROL, cached_client
@@ -26,8 +31,6 @@ from micro_cc.models.schema import tools_to_chat
 
 FALLBACK_MAX_TOKENS = 64000  # unknown models: caps a runaway reasoning turn at ~half the old waste, still fits big writes
 IMAGE_PLACEHOLDER = "[image attached — see following message]"
-# OpenRouter app attribution: lists microcc in openrouter.ai app rankings
-OPENROUTER_HEADERS = {"HTTP-Referer": "https://microcc.xyz", "X-OpenRouter-Title": "microcc"}
 
 
 def _image_part(source: dict) -> dict:
@@ -43,11 +46,13 @@ def _assistant(content: list, dialect) -> dict:
         if block.get("type") == "text":
             text.append(block["text"])
         elif block.get("type") == "tool_use":
-            calls.append({
-                "id": block["id"],
-                "type": "function",
-                "function": {"name": block["name"], "arguments": json.dumps(block["input"])},
-            })
+            call = {"id": block["id"], "type": "function",
+                    "function": {"name": block["name"], "arguments": json.dumps(block["input"])}}
+            # Gemini 400s on a step whose first call lacks its thought signature; other chat wires never see it.
+            google = (block.get("provider_data") or {}).get("google")
+            if dialect == "gemini" and google:
+                call["extra_content"] = {"google": google}
+            calls.append(call)
         elif block.get("type") in ("thinking", "redacted_thinking"):
             thinking.append(block)
     m = {"role": "assistant", "content": "\n".join(text) if text else None}
@@ -154,40 +159,31 @@ def _build_messages(input, encoded_image, pdf, dialect, cache_control) -> list:
     return messages
 
 
-def _thinking_body(dialect, alias, reasoning_effort) -> dict:
-    """Dialect-specific extra_body for a thinking request."""
-    if dialect == "litellm":
-        body = {"thinking": {"type": "adaptive"}}
-        effort = resolve_effort(alias, reasoning_effort)
-        if effort:
-            body["output_config"] = {"effort": effort}
-        if wants_summarized_display(alias):
-            body["thinking"]["display"] = "summarized"
-        return body
-    if dialect == "openrouter":
-        return {"reasoning": {"effort": resolve_effort(alias, reasoning_effort) or "high"}}
-    if dialect == "ollama":
-        return {"think": True}
-    return {}
-
-
 def client_for(provider: str, alias: str, timeout=480):
+    p = PROVIDERS.get(provider, {})
     base_url, api_key = credentials(provider)
-    headers = OPENROUTER_HEADERS if provider == "openrouter" else None
+    headers = dict(p.get("headers") or {})  # e.g. OpenRouter app attribution
+    sdk_key = api_key
+    key_header = p.get("compat", {}).get("api_key_header")
+    if key_header:
+        # Google Cloud takes the key only in its own header and blocks a key seen as Bearer, so the SDK's Bearer gets a placeholder.
+        headers[key_header] = api_key
+        sdk_key = "unused"
     key = ("openai", provider, timeout, base_url, api_key)
-    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout,
-                                                  default_headers=headers))
+    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=sdk_key, timeout=timeout,
+                                                  default_headers=headers or None))
 
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
                cache_key=None, diagnostics=None):
-    c = compat(provider)
+    p = PROVIDERS.get(provider, {})
+    c = p.get("compat", {})
     dialect = c.get("reasoning")
     client = client_for(provider, alias, client_timeout)
 
-    # Local Ollama sizes its window from env; Ollama Cloud serves the model's full window.
-    if provider == "ollama":
+    # local_window (local Ollama): the window and output cap come from env; hosted providers serve the model's own.
+    if c.get("local_window"):
         max_tokens = max_tokens or int(os.getenv("OLLAMA_MAX_OUTPUT") or 4096)
     max_tokens = max_tokens or max_output_for(alias) or (None if c.get("omit_max_tokens") else FALLBACK_MAX_TOKENS)
     params = {
@@ -202,17 +198,34 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
 
     # Non-standard params must ride in extra_body; the SDK rejects unknown top-level kwargs.
     extra = {}
-    if provider == "ollama":
+    if c.get("local_window"):
         extra["options"] = {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX") or 32768)}
+
+    # How each dialect asks for thinking; replay is in _assistant, reading it back in adapters/chat.py.
     if thinking and (dialect == "ollama" or supports_thinking(alias)):
-        extra.update(_thinking_body(dialect, alias, reasoning_effort))
+        effort = resolve_effort(alias, reasoning_effort)
+        if dialect == "litellm":
+            extra["thinking"] = {"type": "adaptive"}
+            if effort:
+                extra["output_config"] = {"effort": effort}
+            if wants_summarized_display(alias):
+                extra["thinking"]["display"] = "summarized"
+        elif dialect == "openrouter":
+            extra["reasoning"] = {"effort": effort or "high"}
+        elif dialect == "ollama":
+            extra["think"] = True
+        elif dialect in ("gemini", "mistral") and effort:
+            extra["reasoning_effort"] = effort
+
     if c.get("betas"):
         # Bedrock takes anthropic-beta as a body field; server-side fallback is direct-API only.
         betas = anthropic_beta_headers(alias, server_fallback=False)
         if betas:
             extra["anthropic_beta"] = betas
-    if provider == "openrouter" and cache_key:
+    if c.get("session_id") and cache_key:
         extra["session_id"] = cache_key  # sticky routing: the conversation stays on the provider holding its cache
+    if c.get("prompt_cache_key") and cache_key:
+        extra["prompt_cache_key"] = cache_key  # Mistral's name for the same hint
     if extra:
         params["extra_body"] = extra
 
@@ -227,7 +240,7 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
         stream=stream,
         decode=lambda raw: chat.response(raw, reasoning=reasoning),
         decode_stream=lambda raw: chat.stream_response(raw, reasoning=reasoning),
-        timeout=first_event_timeout(PROVIDERS.get(provider, {}).get("first_event_timeout", 180)),
+        timeout=first_event_timeout(p.get("first_event_timeout", 180)),
         retries=retries,
         label=f"{provider} model_call",
     )

@@ -182,6 +182,16 @@ class TestValidation(CatalogCase):
         self.assertIn("ok", c["models"])
         self.assertTrue(any("future" in s for s in c["status"]["skipped"]))
 
+    def test_provider_min_version_gates_remote_not_packaged(self):
+        prov = {"name": "Future", "api": "openai-chat", "requires": ["F_KEY"], "login": {"F_KEY": "x"}}
+        with mock.patch.object(catalog, "_running_version", return_value=(0, 0, 1)):
+            self.remote({"schema": 2, "providers": {"future": {**prov, "min_version": "9.0.0"}, "ok": {**prov, "min_version": "0.0.1"}}})
+            c = self.build()
+        self.assertNotIn("future", c["providers"])
+        self.assertIn("ok", c["providers"])
+        self.assertIn("gemini", c["providers"])  # packaged min_version never gates: it ships with this code
+        self.assertIn("gemini-helium", c["models"])
+
     def test_bad_min_version_skipped(self):
         self.user({"models": {"m": {**NEW, "min_version": "banana"}}})
         self.assertNotIn("m", self.build()["models"])
@@ -332,7 +342,7 @@ class TestShippedFiles(unittest.TestCase):
 
     def test_catalog_valid(self):
         self.assertEqual(self.doc["schema"], catalog.SCHEMA)
-        entries, default, skipped = catalog.validate_catalog(self.doc)
+        entries, default, skipped = catalog.validate_catalog(self.doc, gate=False)
         self.assertEqual(skipped, [])
         self.assertEqual(entries, catalog._BUILTIN_MODELS)
         self.assertIn(default, entries)
@@ -352,19 +362,19 @@ class TestShippedFiles(unittest.TestCase):
     def test_resolve_effort_clamps_to_model(self):
         self.assertEqual(catalog.resolve_effort("sonnet-5", "xhigh"), "xhigh")
         self.assertEqual(catalog.resolve_effort("opus-4.6", "xhigh"), "medium")
-        self.assertEqual(catalog.resolve_effort("gpt-6-sol", "minimal"), "minimal")
+        self.assertEqual(catalog.resolve_effort("gpt-6.2-sol", "minimal"), "minimal")
         self.assertIsNone(catalog.resolve_effort("haiku-5.5", "high"))
         self.assertIsNone(catalog.resolve_effort("unknown-model", "high"))
 
     def test_resolve_and_models_for(self):
-        self.assertEqual(catalog.resolve("gpt-6-sol", "litellm"), ("openai.gpt-6-sol", "openai-responses"))
+        self.assertEqual(catalog.resolve("gpt-6.2-sol", "litellm"), ("openai.gpt-6.2-sol", "openai-responses"))
         self.assertEqual(catalog.resolve("sonnet-5", "litellm"), ("bedrock.anthropic.claude-sonnet-5", "openai-chat"))
         self.assertEqual(catalog.resolve("sonnet-5", "claude-code"), ("claude-sonnet-5", "anthropic-messages"))
         self.assertEqual(catalog.resolve("typo-model", "anthropic"), ("typo-model", "anthropic-messages"))
         self.assertEqual(catalog.models_for("ollama", "qwen3"), ["qwen3"])
         self.assertEqual(catalog.models_for("claude-code", None), catalog.models_for("anthropic", None))
-        self.assertNotIn("gpt-6-sol", catalog.models_for("anthropic", None))
-        self.assertIn("gpt-6-sol", catalog.models_for("litellm", None))
+        self.assertNotIn("gpt-6.2-sol", catalog.models_for("anthropic", None))
+        self.assertIn("gpt-6.2-sol", catalog.models_for("litellm", None))
 
     def test_login_sequence(self):
         with mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp()}):  # packaged catalog only, not the user's cache
@@ -516,7 +526,7 @@ class TestPlatformProviders(unittest.TestCase):
         self.assertEqual(catalog.resolve("opus-5.5", "vertex"), ("claude-opus-5-5", "anthropic-messages"))
         self.assertIn(catalog.DEFAULT_MODEL, catalog.models_for("bedrock", None))
         self.assertIn(catalog.DEFAULT_MODEL, catalog.models_for("vertex", None))
-        self.assertNotIn("gpt-6-sol", catalog.models_for("bedrock", None))
+        self.assertNotIn("gpt-6.2-sol", catalog.models_for("bedrock", None))
 
     def test_clients(self):
         import anthropic
@@ -531,7 +541,7 @@ class TestPlatformProviders(unittest.TestCase):
 
     def test_no_betas_off_the_direct_api(self):
         for pid in ("bedrock", "vertex", "foundry"):
-            self.assertFalse(catalog.compat(pid).get("betas"), pid)
+            self.assertFalse(catalog.PROVIDERS[pid].get("compat", {}).get("betas"), pid)
 
     def test_ensure_package_installs_only_when_missing(self):
         with mock.patch("subprocess.run") as run, mock.patch("importlib.import_module", return_value=object()):
@@ -595,7 +605,7 @@ class TestDispatch(unittest.TestCase):
         return seen
 
     def test_routes(self):
-        self.assertEqual(self.route("litellm", "gpt-6-sol")["module"], "openai_responses")
+        self.assertEqual(self.route("litellm", "gpt-6.2-sol")["module"], "openai_responses")
         self.assertEqual(self.route("litellm", "sonnet-5")["module"], "openai_chat")
         self.assertEqual(self.route("foundry", "opus-5")["module"], "anthropic_messages")
         s = self.route("openai", "gpt-6-luna")

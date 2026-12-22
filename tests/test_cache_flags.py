@@ -92,7 +92,7 @@ class BreakpointTests(unittest.TestCase):
 
     def test_openrouter_ships_breakpoints_and_a_sticky_session(self):
         with packaged("openrouter"):
-            self.assertTrue(catalog.compat("openrouter").get("cache_control"))
+            self.assertTrue(catalog.PROVIDERS["openrouter"]["compat"].get("cache_control"))
 
     def test_chat_without_cache_control_sends_plain_messages(self):
         messages = openai_chat._build_messages(SYS + TOOL_TURN, None, None, "openrouter", False)

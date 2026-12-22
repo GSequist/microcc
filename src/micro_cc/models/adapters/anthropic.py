@@ -48,6 +48,10 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
     async for event in raw_stream:
         if event.type == "message_start":
             message_id = getattr(event.message, "id", "") or ""
+            # thinking blocks the API dropped (drop_block)
+            dropped = getattr(event.message, "input_transformations", None) or (getattr(event.message, "model_extra", None) or {}).get("input_transformations")
+            if dropped:
+                print(f"\n[thinking] msg={message_id} dropped={len(dropped)} first={dropped[0]}", flush=True)
             # Only when the request sent diagnostics: names where it diverged from the previous request.
             miss = getattr(getattr(event.message, "diagnostics", None), "cache_miss_reason", None)
             miss_reason = getattr(miss, "type", "") or ""
