@@ -211,34 +211,40 @@ async def _run_update(app):
 
     from micro_cc.self_heal_ import install_cmd
 
-    proc = await asyncio.create_subprocess_exec(
-        *install_cmd(f"micro-cc=={latest}"),  # pinned: an unpinned install can resolve a stale index and reinstall the old version
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
+    # The version check and pip hit different PyPI edges: right after a release pip can still not see the pinned
+    # version ("No matching distribution found"), so retry for up to a minute while the index catches up.
+    for attempt in range(7):
+        proc = await asyncio.create_subprocess_exec(
+            *install_cmd(f"micro-cc=={latest}"),  # pinned: an unpinned install can resolve a stale index and reinstall the old version
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        chunks = []
 
-    chunks = []
+        async def _drain():
+            async for line in proc.stdout:
+                chunks.append(line)
 
-    async def _drain():
-        async for line in proc.stdout:
-            chunks.append(line)
+        drain_task = asyncio.create_task(_drain())
+        wait_task = asyncio.ensure_future(proc.wait())
 
-    drain_task = asyncio.create_task(_drain())
-    wait_task = asyncio.ensure_future(proc.wait())
+        i = 0
+        while True:
+            frame = app._SPINNER[i % len(app._SPINNER)]
+            note = f" (waiting for PyPI, try {attempt + 1})" if attempt else ""
+            app.static_hintbar.update(f"[{_pink()}]{frame} updating micro-cc {current_version} -> {latest}…{note}[/{_pink()}]")
+            app.request_render()
+            i += 1
+            try:
+                await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.3)
+                break
+            except asyncio.TimeoutError:
+                continue
 
-    i = 0
-    while True:
-        frame = app._SPINNER[i % len(app._SPINNER)]
-        app.static_hintbar.update(f"[{_pink()}]{frame} updating micro-cc {current_version} -> {latest}…[/{_pink()}]")
-        app.request_render()
-        i += 1
-        try:
-            await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.3)
+        await drain_task
+        output = b"".join(chunks).decode(errors="replace").strip()
+        if proc.returncode == 0 or "No matching distribution" not in output or attempt == 6:
             break
-        except asyncio.TimeoutError:
-            continue
-
-    await drain_task
-    output = b"".join(chunks).decode(errors="replace").strip()
+        await asyncio.sleep(10)
 
     # Verify in a fresh interpreter: rc 0 can still mean the old version was reinstalled.
     installed = ""
