@@ -81,7 +81,7 @@ def cron(tmp_path):
 
 STARTS = [_call("bash_", {"command": "sleep 41 &", "description": "slow job"}, 1),
           _call("monitor_", {"action": "watch", "command": "tail -f /dev/null", "description": "order feed"}, 2),
-          _call("bash_", {"command": "microcc-headless vendor-check 'SUBTASK: check the vendor' --model gpt-5.5",
+          _call("bash_", {"command": "microcc-headless vendor-check 'SUBTASK: check the vendor' --model gpt-6.3-astra",
                           "description": "subagent"}, 3)]
 NAMED = ("subagent: vendor-check", "job: sleep 41", "watch: order feed")
 

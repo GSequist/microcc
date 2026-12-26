@@ -343,7 +343,7 @@ async def claude_loop(
                 model=model,
                 provider=provider,
                 tools=tool_schemas,
-                thinking=True,
+                thinking=not os.getenv("MICROCC_NO_THINKING"),  # headless --no-thinking
                 reasoning_effort=settings_store_.get_setting("reasoning_effort"),
                 stream=True,
                 cache_key=cache_key,
@@ -472,7 +472,7 @@ async def claude_loop(
                             if server in mcp_catalog and server not in resolved_mcp_names:
                                 mcp_tools, routing, failures = await resolve_mcp_tools([mcp_catalog[server]], project_dir)
                                 for failure in failures:
-                                    yield {"type": "error", "message": failure}
+                                    yield {"type": "error", "message": failure, "recoverable": True}
                                 if not failures:
                                     MCP_RESOLVED[server] = {"tools": mcp_tools, "routing": routing}
                                     _register_mcp(server, routing)

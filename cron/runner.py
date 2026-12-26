@@ -401,8 +401,8 @@ def run_one(conn, job: str, settings: Settings, headless: list[str] = HEADLESS,
                 failed = Result(status="FAILED", outcome="failed", reason="files_failed", decided_by="harness",
                                 summary=f"could not fetch the item's files: {type(e).__name__}: {e}", body="", question=None)
 
-        # 2. PROMPT: the work, or how to go on with it. Never --resume: it only continues a transcript cut mid-turn, and
-        # answers "done" to one that ends on headless's own "STATUS: FAILED" line, or was never stored at all.
+        # 2. PROMPT: the work, or how to go on with it. Never --resume: it continues only a transcript cut mid-turn or by a
+        # failed model call, and answers "done" to one that was never stored at all.
         answers = db.open_answers(conn, job, key)  # also with a new request: it may have come between answer and launch
         replies, approved = [], []
         for w in answers:

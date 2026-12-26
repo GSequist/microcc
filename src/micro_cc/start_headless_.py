@@ -10,10 +10,10 @@ import sys
 import time
 
 from micro_cc.claude_loop_ import claude_loop
-from micro_cc.utils.msg_normalize_ import ASKED_TEXT, interrupted_run, interrupted_text, resolve_call, window_base
+from micro_cc.utils.msg_normalize_ import ASKED_TEXT, MODEL_ERROR_KEY, interrupted_run, interrupted_text, resolve_call, window_base
 from micro_cc.utils.msg_store_ import MAX_RESUMES, claim_writer, load_msgs, note_resume, release_writer, replace_tail, store_msgs, _get_storage_dir
-from micro_cc.models.catalog import DEFAULT_MODEL, effective_trim_budget
-from micro_cc.models.providers import any_configured
+from micro_cc.models.catalog import DEFAULT_MODEL, effective_trim_budget, stale_model_notice, usable_model
+from micro_cc.models.providers import active_provider, any_configured
 from micro_cc.utils import status_marker
 from micro_cc.models.client import on_model_call
 from micro_cc.utils.helpers import frozen, hide_process_env
@@ -353,13 +353,17 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     _log_event(project_dir, run_id, {"type": "run_start", "model": model, "resume": prompt is None, "rows": len(msgs),
                                      "interrupted": interrupted_run(msgs), "prompt": prompt or ""}, stream)
     if prompt is None and not answer_call:  # --resume: continue the run the transcript left unanswered
-        if not interrupted_run(msgs):
+        # A failed model call: drop our own STATUS row (the model never saw it) and send the same history again.
+        failed_call = len(msgs) > 1 and MODEL_ERROR_KEY in msgs[-1] and msgs[-2].get("role") == "user"
+        if not failed_call and not interrupted_run(msgs):
             return {"status": "DONE", "summary": "nothing to resume: the last run finished", "body": "",
                     **_why("done", "nothing_to_resume")}
-        attempt = note_resume(project_dir, window_base(msgs) + len(msgs))
+        attempt = note_resume(project_dir, window_base(msgs) + len(msgs) - failed_call)
         if attempt > MAX_RESUMES:
             return {"status": "FAILED", "summary": f"resumed {MAX_RESUMES} times without progress; send a new prompt instead",
                     "body": "", **_why("failed", "resume_limit")}
+        if failed_call:
+            msgs = replace_tail(project_dir, msgs, len(msgs) - 1, [])
     _fold_mail(msgs, project_dir)  # pick up anything sent before this run started
     final_content = None
     error_msg = None
@@ -415,7 +419,7 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
                     paused_question = {"name": "park", "input": {"text": event["question"], "key": event["key"]}}
                 elif etype == "final_text":
                     final_content = msgs[-1]["content"]
-                elif etype == "error":
+                elif etype == "error" and not event.get("recoverable"):
                     error_msg = event.get("message", "unknown error")
 
                 if verbose and etype == "tool_call":
@@ -516,7 +520,7 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
                 **_why("needs_input", "parked" if parked else "question"), "question": paused_question["input"] if parked else {**paused_question["input"], "call_id": paused_question["id"]}}
 
     if error_msg:
-        msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {error_msg}"})
+        msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {error_msg}", MODEL_ERROR_KEY: True})
         store_msgs(project_dir, msgs)
         return {"status": "FAILED", "summary": error_msg, "body": "", **_why("failed", "model_error")}
 
@@ -603,7 +607,7 @@ def _log_tail(path: str, n: int = 15) -> str:
         return ""
 
 
-def _spawn_detached(args, raw_prompt: str, project_dir: str, model: str) -> int:
+def _spawn_detached(args, raw_prompt: str, project_dir: str) -> int:
     """Spawn detached child; return 0=started, 2=refused, 1=failed, 3=no-verdict."""
     name = os.path.basename(project_dir.rstrip("/")) or project_dir
     as_json = args.output_format == "json"
@@ -621,7 +625,9 @@ def _spawn_detached(args, raw_prompt: str, project_dir: str, model: str) -> int:
         return 2
     os.makedirs(project_dir, exist_ok=True)
     log_path = _headless_log_path(project_dir)
-    argv = [sys.executable, "-m", "micro_cc.start_headless_", project_dir, "--model", model]
+    argv = [sys.executable, "-m", "micro_cc.start_headless_", project_dir]
+    if args.model:  # else the child reads the same settings
+        argv += ["--model", args.model]
     if args.max_loops is not None:
         argv += ["--max-loops", str(args.max_loops)]
     if args.wait_timeout is not None:
@@ -759,7 +765,7 @@ def start_headless_():
     parser.add_argument("--output-format", choices=["text", "json", "stream-json"], default="text",
                          help="stream-json: one JSON line per loop event on stdout as it happens, then the result line")
     parser.add_argument("--resume", action="store_true",
-                         help="Continue the run this project_dir's history left unanswered (crash, kill -9). "
+                         help="Continue the run this project_dir's history left unanswered (crash, kill -9, failed model call). "
                          "No prompt. Exits DONE when there is nothing to resume; gives up after "
                          f"{MAX_RESUMES} resumes of the same tail.")
     parser.add_argument("--answer-call", default=None, metavar="ID",
@@ -778,6 +784,9 @@ def start_headless_():
     parser.add_argument("--inject", action="append", default=[], metavar="DIR",
                          help="Folder with this run's own tools/ hooks/ skills/ mcps/ and CLAUDE.md, on top of ~/.micro-cc "
                          "(repeatable; subagents inherit it). Its tools are offered from the first turn.")
+    parser.add_argument("--no-thinking", action="store_true",
+                         help="Not recommended: the model can't reason before it acts. Only for small tasks on a small "
+                         "local model. Some APIs think regardless.")
     parser.add_argument("--run-id", default=None,
                          help="Caller's id for this run (a cron run row): stamped on every event and on the result.")
     parser.add_argument("--foreground", action="store_true",
@@ -788,6 +797,8 @@ def start_headless_():
     # Env, not globals: the loop reads these per turn, and bash_-spawned subagents inherit the same limits.
     if args.skills is not None:
         os.environ["MICROCC_SKILLS"] = args.skills
+    if args.no_thinking:
+        os.environ["MICROCC_NO_THINKING"] = "1"
     if args.disallowed_tools is not None:
         os.environ["MICROCC_DISALLOWED_TOOLS"] = args.disallowed_tools
     if args.inject:
@@ -812,6 +823,20 @@ def start_headless_():
         print("No API endpoint configured — run `microcc` once and use /login", file=sys.stderr)
         sys.exit(1)
 
+    model = args.model or get_setting("model") or DEFAULT_MODEL
+    if usable_model(model, active_provider())[1]:
+        if args.model:  # named for this run: don't quietly bill another one
+            problem = f"unknown model {args.model!r} for provider {active_provider()}"
+            if verdict_fd is not None:
+                _send_verdict(int(verdict_fd), f"REFUSED {problem}")
+            result = {"status": "FAILED", "summary": problem, "body": "", **_why("failed", "bad_model")}
+            print(json.dumps({**result, "run_id": args.run_id, "project_dir": args.project_dir})
+                  if args.output_format != "text" else f"x FAILED — {problem}")
+            sys.exit(1)
+        if model != DEFAULT_MODEL:
+            print(stale_model_notice(model), file=sys.stderr, flush=True)
+        model = DEFAULT_MODEL
+
     if args.resume and args.prompt is not None:
         print("Error: --resume continues the unanswered run; it takes no prompt", file=sys.stderr)
         sys.exit(1)
@@ -826,7 +851,6 @@ def start_headless_():
         sys.exit(1)
 
     project_dir = os.path.abspath(os.path.expanduser(args.project_dir))
-    model = args.model or get_setting("model") or DEFAULT_MODEL
     caller_project_dir = os.environ.get("MICROCC_CALLER_PROJECT_DIR")
     is_subagent = bool(caller_project_dir) and caller_project_dir != project_dir
 
@@ -840,7 +864,7 @@ def start_headless_():
         registered = True
         print(f"[headless] pid {os.getpid()} running {project_dir} (model {model})", flush=True)
     elif is_subagent and not args.foreground:
-        sys.exit(_spawn_detached(args, raw_prompt.strip(), project_dir, model))
+        sys.exit(_spawn_detached(args, raw_prompt.strip(), project_dir))
 
     prompt = None if args.resume else _build_prompt(raw_prompt.strip(), args.files, args.no_subagents and not args.answer_call)
     wait_timeout = WAIT_TIMEOUT_S if args.wait_timeout is None else args.wait_timeout

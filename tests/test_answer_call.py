@@ -61,7 +61,7 @@ def model(tmp_path):
     def headless(*args: str) -> list[dict]:
         """The run's stream-json lines; the last is its result."""
         p = subprocess.run([sys.executable, "-m", "micro_cc.start_headless_", str(tmp_path / "project"), *args, "--model",
-                            "gpt-5.5", "--output-format", "stream-json", "--no-subagents"],
+                            "gpt-6.3-astra", "--output-format", "stream-json", "--no-subagents"],
                            env=env, capture_output=True, text=True, timeout=60)
         return [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
 
@@ -91,6 +91,19 @@ def test_one_event_per_model_call(model):
     assert [{k: v for k, v in e.items() if k not in ("ts", "pid", "model")} for e in calls] == [
         {"type": "model_call", "run": "job:1", "response_id": "resp_7", "provider": "openai",
          "input": 9, "output": 4, "cache_read": 5, "cache_write": 0}]
+
+
+def test_a_server_that_fails_to_connect_does_not_fail_the_run(model, tmp_path):
+    replies, _, headless = model
+    (tmp_path / "inject" / "mcps").mkdir(parents=True)
+    (tmp_path / "inject" / "mcps" / "down.json").write_text(json.dumps({"mcpServers": {"down": {"url": "http://127.0.0.1:9/mcp"}}}))
+    add = [{"type": "function_call", "id": "fc_2", "call_id": "call_add", "name": "search_tools",
+            "arguments": json.dumps({"action": "add", "names": "down"}), "status": "completed"}]
+    use = [{"type": "function_call", "id": "fc_3", "call_id": "call_use", "name": "use_tool_",
+            "arguments": json.dumps({"name": "ping", "args": {}}), "status": "completed"}]
+    replies += [add, use, DONE]
+    events = headless("Ping it.", "--inject", str(tmp_path / "inject"))
+    assert events[-1]["status"] == "DONE", events[-1]
 
 
 @pytest.mark.parametrize("alive_for, ceiling, arrives", [(1.0, 5, True), (0.0, 5, False), (3.0, 0.7, False)])

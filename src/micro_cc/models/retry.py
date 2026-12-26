@@ -11,8 +11,23 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 
 BASE_SLEEP = 2
+MAX_RETRY_AFTER = 60  # longest server-asked wait we honor
+
+# Who wants an event per model call in this context (headless does): answered (model_call) and failed attempts.
+on_model_call: ContextVar[Callable[[dict], None] | None] = ContextVar("on_model_call", default=None)
+
+
+def _report_failed(label: str, attempt: int, e: BaseException, http=None) -> None:
+    listener = on_model_call.get()
+    if listener is None:
+        return
+    headers = getattr(http, "headers", None) or {}
+    listener({"type": "model_call_failed", "call": label, "attempt": attempt, "error": f"{type(e).__name__}: {e}",
+              "request_id": getattr(e, "request_id", None) or headers.get("request-id") or headers.get("x-request-id")})
 
 
 def first_event_timeout(default: float) -> float:
@@ -96,18 +111,25 @@ def is_thinking_rejection(e: BaseException) -> bool:
 async def _open(send, *, stream, decode, decode_stream, timeout, retries, label):
     """Run `send()` up to `retries` times with exponential backoff; None after the last failure."""
     for attempt in range(retries):
+        http = None  # the SDK stream's HTTP response
         try:
             raw = await send()
             if stream:
-                http = getattr(raw, "response", None)  # the SDK stream's HTTP response
+                http = getattr(raw, "response", None)
                 return await prime_stream(decode_stream(raw), timeout, lambda: getattr(http, "num_bytes_downloaded", 0))
             return decode(raw)
         except Exception as e:
             if is_thinking_rejection(e):
                 raise ThinkingRejected(str(e)) from e
             print(f"\n[{label}]: {e}", file=sys.stderr, flush=True)  # stderr: stdout may be a JSON stream
+            _report_failed(label, attempt + 1, e, http)
             if attempt < retries - 1:
-                sleep_time = BASE_SLEEP * (2 ** attempt)
+                headers = getattr(getattr(e, "response", None), "headers", None) or {}
+                try:
+                    asked = float(headers.get("retry-after-ms") or 0) / 1000 or float(headers.get("retry-after") or 0)
+                except ValueError:  # an HTTP date: keep our own backoff
+                    asked = 0
+                sleep_time = max(BASE_SLEEP * (2 ** attempt), min(asked, MAX_RETRY_AFTER))
                 print(f"\n[{label}]: Retrying in {sleep_time}s (attempt {attempt + 1}/{retries})...", file=sys.stderr, flush=True)
                 await asyncio.sleep(sleep_time)
             else:
@@ -127,6 +149,7 @@ async def _resilient(gen, reopen, retries, label):
             if resets >= retries or not is_transient(e):
                 raise
             resets += 1
+            _report_failed(label, resets, e)
             print(f"\n[{label}]: stream dropped mid-turn: {e}; re-sending ({resets}/{retries})", file=sys.stderr, flush=True)
             yield {"type": "stream_reset", "error": f"{type(e).__name__}: {e}", "attempt": resets}
             await asyncio.sleep(BASE_SLEEP * (2 ** (resets - 1)))

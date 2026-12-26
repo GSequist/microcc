@@ -152,7 +152,7 @@ def _add_cache_breakpoints(items: list) -> list:
 def client_for(provider: str, alias: str, timeout=480):
     base_url, api_key = credentials(provider)
     key = ("openai", provider, timeout, base_url, api_key)
-    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout))
+    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0))
 
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,

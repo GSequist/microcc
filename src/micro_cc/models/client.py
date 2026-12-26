@@ -5,11 +5,9 @@ import hashlib
 import json
 import sys
 import weakref
-from collections.abc import Callable
-from contextvars import ContextVar
 from importlib import import_module
 
-from micro_cc.models.retry import ThinkingRejected
+from micro_cc.models.retry import ThinkingRejected, on_model_call
 from micro_cc.models.types import Response, ResponseStream
 
 # Wire protocol -> module under models/apis. Only the selected SDK gets imported.
@@ -180,10 +178,6 @@ async def prewarm(model: str | None = None) -> None:
         await asyncio.wait_for(client._client.head(str(client.base_url)), timeout=10)
     except Exception:
         pass
-
-
-# Who wants one event per answered model call in this context (headless does); a failed call reports nothing.
-on_model_call: ContextVar[Callable[[dict], None] | None] = ContextVar("on_model_call", default=None)
 
 
 async def model_call(

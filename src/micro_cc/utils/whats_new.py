@@ -6,6 +6,13 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.165": [
+        "Headless --resume now sends a failed model call again, with the same history",
+        "A failed model call is sent 3 times, not 9, and each failed attempt is logged as a model_call_failed event",
+        "Headless refuses an unknown --model instead of quietly running another one; --no-thinking is new (not recommended)",
+        "An MCP server that fails to connect no longer marks a finished headless run as failed",
+        "Headless and scheduled runs get a shorter system prompt without terminal-only instructions",
+    ],
     "0.2.163": [
         "/update now sees a release the moment it is published: PyPI answers inconsistently for about 30 s after an upload, so the check asks several times and takes the newest",
     ],

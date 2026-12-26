@@ -170,7 +170,7 @@ def client_for(provider: str, alias: str, timeout=480):
         headers[key_header] = api_key
         sdk_key = "unused"
     key = ("openai", provider, timeout, base_url, api_key)
-    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=sdk_key, timeout=timeout,
+    return cached_client(key, lambda: AsyncOpenAI(base_url=base_url, api_key=sdk_key, timeout=timeout, max_retries=0,
                                                   default_headers=headers or None))
 
 
@@ -217,6 +217,8 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
         elif dialect in ("gemini", "mistral") and effort:
             extra["reasoning_effort"] = effort
 
+    if dialect == "ollama" and not thinking and os.getenv("MICROCC_NO_THINKING"):
+        extra["reasoning_effort"] = "none"  # its thinking models think unless told not to
     if c.get("betas"):
         # Bedrock takes anthropic-beta as a body field; server-side fallback is direct-API only.
         betas = anthropic_beta_headers(alias, server_fallback=False)

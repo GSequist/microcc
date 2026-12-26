@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ["HOME"] = tempfile.mkdtemp(prefix="mcc_prompt_budget_")
 os.environ.pop("MICRO_CC_POSTGRES_URL", None)
@@ -63,6 +64,22 @@ class FencesAreTuiOnly(unittest.TestCase):
         query = {"role": "user", "content": "again"}
         versioned.sync(msgs, {"date": "x"}, query)
         self.assertIn("(removed)", msgs[-1]["content"])
+
+
+class UnattendedRunsAreNotToldAboutTheTerminal(unittest.TestCase):
+    def test_headless_drops_the_tui_and_self_edit_lines(self):
+        p = prompt("headless")
+        for gone in ("reload_harness_", "schedule_", "in the terminal"):
+            self.assertNotIn(gone, p, gone)
+        self.assertIn("LOCALLY", p)
+
+    def test_a_cron_run_is_told_it_is_one(self):
+        with patch.dict(os.environ, {"MICROCC_CRON_JOB": "invoices"}):
+            p = prompt("headless")
+            self.assertNotIn("cron", text.sections("/tmp/p", "tui"))
+        self.assertIn("scheduled run", p)
+        for gone in ("LOCALLY", "Desktop", "computer_use", "message_session_"):
+            self.assertNotIn(gone, p, gone)
 
 
 class NothingIsSaidTwice(unittest.TestCase):

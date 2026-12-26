@@ -17,7 +17,8 @@ REPLY_THINKING_KEY = "_thinking"  # a final reply's thinking blocks; client.drop
 
 # Row metadata kept through store/load (wires read only role and content): system prompt versioning, reply thinking,
 # and _ephemeral (a harness nudge, not the user: no cache breakpoint on it, never the request the gate judges).
-_SYSTEM_KEYS = (HEAD_KEY, PATCH_KEY, REPLY_THINKING_KEY, "_ephemeral")
+MODEL_ERROR_KEY = "_model_error"  # on headless's STATUS: FAILED row after a failed call; --resume drops it
+_SYSTEM_KEYS = (HEAD_KEY, PATCH_KEY, REPLY_THINKING_KEY, MODEL_ERROR_KEY, "_ephemeral")
 
 
 def log_dropped_message(source: str, project_dir: str, count: int) -> None:

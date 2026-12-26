@@ -3,6 +3,7 @@
 patches); this module only says what the sections are and how they read."""
 
 import datetime
+import os
 from pathlib import Path
 
 from micro_cc.skills.skill_loader import get_skill_summary
@@ -18,6 +19,11 @@ ORCHESTRATION = (
     "from parallel or sequenced work."
 )
 
+CRON = (
+    "This is a scheduled run in a container: it is unattended and nobody reads along. Ask with ask_user_question_tool_ "
+    "only when a person has to decide: the run ends there and the answer starts a new one. Don't count on background "
+    "processes, or files outside the project directory, being there in a later run."
+)
 
 # Only the TUI draws these: other surfaces would show the blocks as code, so they are not told about them.
 FENCES = r"""In your replies these fenced blocks are drawn as pictures (the source is hidden; a block that does not parse shows
@@ -53,12 +59,13 @@ def memory_manifest(project_dir: str) -> str | None:
 
 
 def sections(project_dir: str, surface: str) -> dict:
-    """The volatile parts of the prompt as of now: {date, orchestration, fences, status, skills, claude_md, memory}, empty ones left out."""
+    """The volatile parts of the prompt as of now: {date, orchestration, fences, status, cron, skills, claude_md, memory}, empty ones left out."""
     return {name: text for name, text in {
         "date": datetime.datetime.now().strftime("%B %d, %Y"),
         "orchestration": ORCHESTRATION if surface == "tui" else "",
         "fences": FENCES if surface == "tui" else "",
         "status": status_marker.STATUS_INSTRUCTIONS if surface == "headless" else "",  # how a headless run must end
+        "cron": CRON if surface == "headless" and os.environ.get("MICROCC_CRON_JOB") else "",
         "skills": get_skill_summary(project_dir),
         "claude_md": load_claude_md_file(project_dir),
         "memory": memory_manifest(project_dir),
@@ -71,23 +78,33 @@ def render(s: dict, project_dir: str) -> list:
     claude_md_section = f"\n\n<project-instructions>\n{s['claude_md']}\n</project-instructions>" if s.get("claude_md") else ""
     fences_section = f"\n## Drawn fences\n{s['fences']}\n" if s.get("fences") else ""
     status_section = f"\n## Finishing this run\n{s['status']}\n" if s.get("status") else ""
-    package_dir = PACKAGE_DIR
+    # "status" is headless's section: such a run has no terminal, and nobody to allow a harness reload.
+    if s.get("cron"):
+        environment = f"- {s['cron']}"
+    else:
+        environment = ("- You are running LOCALLY on the user's machine (on the metal), NOT a remote server\n"
+                       "- You have direct access to the local filesystem, Desktop, Documents, etc.")
+    if s.get("status"):
+        source = ""
+        extras = ("web research or a browser" if s.get("cron") else
+                  "web research,\nbrowser, computer_use, message_session_ (message other live micro-cc sessions)") + ", etc."
+    else:
+        source = f"\n- Your own source code lives at: {PACKAGE_DIR} (not project_dir) — plain, editable .py. You can change the harness itself: edit it, then once the user allows it call reload_harness_ (load it with search_tools) to restart into your change, otherwise it never takes effect; the conversation persists across the restart. Before changing the harness, read the customizing-micro-cc skill: it says which changes belong in ~/.micro-cc (they survive updates) and which edit core (overwritten by the next /update)."
+        extras = """web research,
+browser, computer_use, message_session_ (message other live micro-cc sessions), chart_ / canvas_ / scene_ (a chart, an SVG
+picture or a live animation in the terminal), schedule_ (wake yourself at a time, or when a poll finds new items), etc."""
     system_prompt_msg = {
         "role": "system",
         "content": f"""You are microcc - a CLI agent developed by George Salapa. You have full system access and thus using code you can achieve any task.
 
 ## Environment
-- You are running LOCALLY on the user's machine (on the metal), NOT a remote server
-- You have direct access to the local filesystem, Desktop, Documents, etc.
-- Project directory: {project_dir}
-- Your own source code lives at: {package_dir} (not project_dir) — plain, editable .py. You can change the harness itself: edit it, then once the user allows it call reload_harness_ (load it with search_tools) to restart into your change, otherwise it never takes effect; the conversation persists across the restart. Before changing the harness, read the customizing-micro-cc skill: it says which changes belong in ~/.micro-cc (they survive updates) and which edit core (overwritten by the next /update).
+{environment}
+- Project directory: {project_dir}{source}
 - Date: {s.get("date", "")}
 
 ## Discoverable Tools
 More tools and MCPs than the core set can be loaded: search_tools(action="discover") lists them, search_tools(action="add",
-names="a, b") returns their schemas, and use_tool_(name=..., args=...) calls them. Load one when you need web research,
-browser, computer_use, message_session_ (message other live micro-cc sessions), chart_ / canvas_ / scene_ (a chart, an SVG
-picture or a live animation in the terminal), schedule_ (wake yourself at a time, or when a poll finds new items), etc.
+names="a, b") returns their schemas, and use_tool_(name=..., args=...) calls them. Load one when you need {extras}
 {s.get("orchestration", "")}
 {fences_section}
 {status_section}

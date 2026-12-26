@@ -11,6 +11,7 @@ _LABELS = {
     "orchestration": "Orchestration",
     "fences": "Drawn fences",
     "status": "Finishing this run",
+    "cron": "Scheduled run",
     "skills": "Skills",
     "claude_md": "Project instructions (CLAUDE.md)",
     "memory": "Long-term memory index",

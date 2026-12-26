@@ -84,6 +84,7 @@ def build_client(provider: str, timeout, betas: list | None = None):
             auth_token=api_key,  # Bearer, not x-api-key
             base_url=base_url,
             timeout=timeout,
+            max_retries=0,  # retry_call owns retries, on every client here
             default_headers={
                 "anthropic-beta": ",".join(["claude-code-20250219", "oauth-2025-04-20", *betas]),
                 # Must match the SDK's own "User-Agent" casing, or both headers go out.
@@ -95,12 +96,12 @@ def build_client(provider: str, timeout, betas: list | None = None):
     p = PROVIDERS.get(provider, {})
     if p.get("client") == "bedrock":
         # Bedrock API key auth: no boto3 needed (SigV4/profiles would require it).
-        return AsyncAnthropicBedrockMantle(api_key=api_key, base_url=base_url, aws_region=region(provider), timeout=timeout, default_headers=headers)
+        return AsyncAnthropicBedrockMantle(api_key=api_key, base_url=base_url, aws_region=region(provider), timeout=timeout, default_headers=headers, max_retries=0)
     if p.get("client") == "vertex":
         # Google Application Default Credentials via google-auth (see ensure_package).
         return AsyncAnthropicVertex(project_id=os.getenv(p.get("project_env", "")), region=region(provider),
-                                    timeout=timeout, default_headers=headers)
-    return AsyncAnthropic(api_key=api_key or None, base_url=base_url, timeout=timeout, default_headers=headers)
+                                    timeout=timeout, default_headers=headers, max_retries=0)
+    return AsyncAnthropic(api_key=api_key or None, base_url=base_url, timeout=timeout, default_headers=headers, max_retries=0)
 
 
 def client_for(provider: str, alias: str, timeout=480):

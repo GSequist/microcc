@@ -308,7 +308,7 @@ class DetachedSpawnTests(unittest.TestCase):
     def _spawn(self, name: str):
         return subprocess.run(
             [sys.executable, "-m", "micro_cc.start_headless_", os.path.join(self.work, name),
-             "do it", "--model", "fake-model", "--output-format", "json"],
+             "do it", "--model", "sonnet-5.6", "--output-format", "json"],
             env=self.env, capture_output=True, text=True, timeout=60,
         )
 
@@ -372,7 +372,7 @@ class DetachedSpawnTests(unittest.TestCase):
         for extra in ([], ["--foreground"]):
             target = os.path.join(self.work, "kid" + "".join(extra))
             out = subprocess.run(
-                [sys.executable, "-m", "micro_cc.start_headless_", target, "do it", "--model", "fake-model",
+                [sys.executable, "-m", "micro_cc.start_headless_", target, "do it", "--model", "sonnet-5.6",
                  "--output-format", "json", *extra],
                 env=self.env, capture_output=True, text=True, timeout=60,
             )
