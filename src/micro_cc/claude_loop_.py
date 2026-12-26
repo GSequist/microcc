@@ -19,9 +19,9 @@ from micro_cc.models.schema import function_to_schema
 from micro_cc.tools.bash_tool import bash_
 from micro_cc.tools.monitor_ import monitor_
 from micro_cc.tools.file_tools_ import read_, write_, edit_, glob_, grep_
-from micro_cc.tools.search_tool_ import search_tools, list_mcps
+from micro_cc.tools.search_tool_ import injected_tools, search_tools, list_mcps
 from micro_cc.tools.use_tool_ import use_tool_, check_wrapper_shape
-from micro_cc.utils.msg_normalize_ import DISPATCHER, interrupted_text, resolve_call, storable, window_base
+from micro_cc.utils.msg_normalize_ import ASKED_TEXT, DISPATCHER, interrupted_text, resolve_call, storable, window_base
 from micro_cc.tools.todo_tools_ import todo_tool_
 from micro_cc.tools.memory_tool_ import memory_
 from micro_cc.tools.search_history_tool_ import search_history_
@@ -195,6 +195,8 @@ async def claude_loop(
         ask_user_question_tool_,
         monitor_,
     ]
+    core_names = {(t.func if isinstance(t, partial) else t).__name__ for t in default_tools}
+    default_tools += [t for t in injected_tools() if t.__name__ not in core_names]  # headless --inject
     # MICROCC_DISALLOWED_TOOLS (headless --disallowed-tools, inherited by subagents): never offered, refused if called.
     disallowed = {t.strip() for t in os.environ.get("MICROCC_DISALLOWED_TOOLS", "").split(",") if t.strip()}
     default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ not in disallowed]
@@ -511,6 +513,7 @@ async def claude_loop(
                         answered = {"answered": None}
                         yield {"type": "question_asked", "id": c["id"], "name": c["name"], "input": c["args"], "answered": answered}
                         if not answered["answered"]:
+                            c["result"], c["run"], c["done"] = ASKED_TEXT, False, True
                             yield {"type": "cancelled"}
                             return
                         c["result"], c["run"], c["done"] = answered["answered"], False, True
@@ -534,9 +537,14 @@ async def claude_loop(
                 # The running batch on disk (and in Postgres): what started and finished survives a kill -9.
                 _note = lambda rec: note_inflight(project_dir, rec)
 
-                async def _run_and_record(c):
+                async def _run_and_record(c, approved=False):
                     # Tool hooks (~/.micro-cc/hooks): may change the args, or answer the call so it never runs.
-                    c["args"], instead = await tool_hooks_.before(c["name"], c["args"], project_dir)
+                    instead = None
+                    if not approved:
+                        c["args"], instead = await tool_hooks_.before(c["name"], c["args"], project_dir)
+                    if isinstance(instead, dict):  # parked: a person decides, asked once the batch is done
+                        c["park"] = instead
+                        instead = f"Not run: it needs a person's approval ({instead['key']}). If approved, make the same call again."
                     if instead is not None:
                         c["result"], c["done"] = instead, True
                         _note({"id": c["id"], "result": _result_text(instead, c["name"])})
@@ -562,6 +570,15 @@ async def claude_loop(
                 # Reads in a row run in parallel; a mutating tool runs alone.
                 for batch in _partition_tool_batches([c for c in calls if not c["error"] and c["run"]]):
                     await asyncio.gather(*(_run_and_record(c) for c in batch))
+                    for c in batch:
+                        if c.get("park") and surface != "headless":  # someone is at the screen: ask now
+                            approval = {"approved": None}
+                            yield {"type": "approval_request", "id": c["id"], "name": c["name"], "approval": approval,
+                                   "input": {**c["args"], "description": c["park"]["question"]}}
+                            if approval["approved"]:
+                                await _run_and_record(c, approved=True)
+                            else:
+                                c["result"] = DENIED_MSG
 
                 # One tool_result block per call, in call order.
                 tool_result_blocks = []
@@ -646,6 +663,11 @@ async def claude_loop(
                 pending = None
                 # Results are durable before the next model call, not after it.
                 store_msgs(project_dir, msgs)
+
+                parked = next((c["park"] for c in calls if c.get("park")), None)
+                if parked and surface == "headless":  # nobody to ask: the run ends here and the answer starts the next one
+                    yield {"type": "parked", **parked}
+                    return
 
                 ## listening pause
                 if paused is not None and paused() == "typing":

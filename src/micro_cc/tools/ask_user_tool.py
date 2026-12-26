@@ -108,6 +108,9 @@ def validate_ask_questions(questions) -> str | None:
                     return f"questions[{i}].fields[{j}] needs a string label and kind text, number or choice"
                 if f["kind"] == "choice" and not (isinstance(f.get("options"), list) and f["options"]):
                     return f"questions[{i}].fields[{j}] (choice) needs a non-empty options list"
+    headers = [q["header"] for q in expand_form_questions(questions)]  # answers come back keyed by header
+    if repeated := sorted({h for h in headers if headers.count(h) > 1}):
+        return f"headers and form field labels must be unique, repeated: {', '.join(repeated)}"
     return None
 
 

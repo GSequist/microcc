@@ -222,7 +222,10 @@ class SimpleTextBrowser:
                 params["tbs"] = (
                     f"cdr:1,cd_min:01/01/{filter_year},cd_max:12/31/{filter_year}"
                 )
-            for r in GoogleSearch(params).get_dict().get("organic_results", []):
+            search = GoogleSearch(params)
+            if os.getenv("MICROCC_KEY_PROXY"):  # under cron the key is a stand-in
+                search.BACKEND = f"{os.environ['MICROCC_KEY_PROXY']}/serpapi"
+            for r in search.get_dict().get("organic_results", []):
                 results.append(
                     {
                         "title": r["title"],

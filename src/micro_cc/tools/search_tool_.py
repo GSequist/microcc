@@ -32,6 +32,8 @@ from micro_cc.tools.web_tools_ import (
 from dotenv import load_dotenv
 import os
 
+from micro_cc.utils.helpers import frozen, inject_dirs
+
 load_dotenv(os.path.expanduser("~/.micro-cc/.env"))
 load_dotenv()
 
@@ -120,6 +122,7 @@ MCP_CATALOG = {
 GLOBAL_MCPS_DIR = Path.home() / ".micro-cc" / "mcps"
 _global_mcp_cache: Optional[dict] = None
 _project_mcp_cache: dict[str, dict] = {}
+_inject_mcp_cache: dict[str, dict] = {}
 
 
 def _scan_mcps_dir(mcps_dir: Path) -> dict:
@@ -147,7 +150,7 @@ def _load_global_mcps() -> dict:
 
 
 def _load_project_mcps(project_dir: str) -> dict:
-    if not project_dir:
+    if not project_dir or frozen():
         return {}
     if project_dir not in _project_mcp_cache:
         _project_mcp_cache[project_dir] = _scan_mcps_dir(Path(project_dir) / "mcps")
@@ -157,6 +160,10 @@ def _load_project_mcps(project_dir: str) -> dict:
 def get_effective_mcp_catalog(project_dir: str = "") -> dict:
     merged = dict(MCP_CATALOG)
     merged.update(_load_global_mcps())
+    for d in inject_dirs():
+        if str(d) not in _inject_mcp_cache or not frozen():
+            _inject_mcp_cache[str(d)] = _scan_mcps_dir(d / "mcps")
+        merged.update(_inject_mcp_cache[str(d)])
     merged.update(_load_project_mcps(project_dir))
     return merged
 
@@ -189,10 +196,16 @@ def tools_dir() -> Path:
     return Path.home() / ".micro-cc" / "tools"
 
 
+_at_start: dict | None = None  # the first catalog, all there is when frozen
+
+
 def catalog() -> dict:
-    """Addable tools: the builtins, then every public function of ~/.micro-cc/tools/<name>.py ("_" disables a file)."""
-    d = tools_dir()
-    paths = sorted(p for p in d.glob("*.py") if not p.name.startswith("_")) if d.is_dir() else []
+    """Addable tools: the builtins, then every public function of <--inject>/tools and ~/.micro-cc/tools ("_" disables a file)."""
+    global _at_start
+    if frozen() and _at_start is not None:
+        return _at_start
+    paths = [p for d in [*(e / "tools" for e in inject_dirs()), tools_dir()] for p in sorted(d.glob("*.py"))
+             if not p.name.startswith("_")]
     for gone in set(_user_files) - {str(p) for p in paths}:
         del _user_files[gone]
     merged = dict(TOOL_CATALOG)
@@ -215,7 +228,16 @@ def catalog() -> dict:
             _user_files[str(p)] = (mtime, entries, error)
         for name, entry in _user_files[str(p)][1].items():
             merged.setdefault(name, entry)  # two files, one name: the first file wins
+    _at_start = merged
     return merged
+
+
+def injected_tools() -> list:
+    """The --inject tools: offered from the first turn, because the job that brought them wants them used."""
+    catalog()
+    dirs = {str(d / "tools") for d in inject_dirs()}
+    return list({name: entry["func"] for path, (_, entries, _) in reversed(_user_files.items())
+                 if str(Path(path).parent) in dirs for name, entry in entries.items()}.values())
 
 
 def discover(project_dir: str = "") -> str:
@@ -228,7 +250,7 @@ def discover(project_dir: str = "") -> str:
         lines.append(f"- {name} — {desc}")
     broken = [f"- {Path(p).name}: {err}" for p, (_, _, err) in _user_files.items() if err]
     if broken:
-        lines += ["", f"# Tool files in {tools_dir()} that failed to load (skipped)", "", *broken]
+        lines += ["", f"# Tool files that failed to load (skipped)", "", *broken]
 
     mcp_catalog = get_effective_mcp_catalog(project_dir)
     if mcp_catalog:

@@ -25,7 +25,9 @@ _DENIED_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "OPENAI_API_KEY", "
 
 def _bash_env() -> dict:
     from micro_cc.models.providers import secret_env_keys
-    denied = _DENIED_ENV | secret_env_keys() | {n for n in os.environ.get("MICROCC_BASH_ENV_DENYLIST", "").split(",") if n}
+    # Under cron the keys are stand-ins, and subagents started from the shell need them.
+    denied = {"MICRO_CC_POSTGRES_URL"} if os.environ.get("MICROCC_KEY_PROXY") else _DENIED_ENV | secret_env_keys()
+    denied = denied | {n for n in os.environ.get("MICROCC_BASH_ENV_DENYLIST", "").split(",") if n}
     return {k: v for k, v in os.environ.items() if k not in denied}
 
 # macOS and WSL only; native Windows is refused up front (no POSIX process-group semantics).
@@ -225,7 +227,7 @@ def _register_background(pid: int, pgid: int, command: str, cwd: str, out_path: 
     global _jobs_file
     now = time.time()
     if not any(info["pgid"] == pgid for info in _background_procs.values()):
-        subprocess.Popen([_SHELL, "-c", _WATCHDOG.format(owner=os.getpid(), pgid=pgid)], stdin=subprocess.DEVNULL,
+        subprocess.Popen([_SHELL, "-c", _WATCHDOG.format(owner=os.getpid(), pgid=pgid)], env=_bash_env(), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     _background_procs[pid] = {
         "command": command, "cwd": cwd, "started_at": now, "pgid": pgid, "output_path": str(out_path),

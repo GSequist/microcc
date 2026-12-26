@@ -5,6 +5,8 @@ import hashlib
 import json
 import sys
 import weakref
+from collections.abc import Callable
+from contextvars import ContextVar
 from importlib import import_module
 
 from micro_cc.models.retry import ThinkingRejected
@@ -180,6 +182,10 @@ async def prewarm(model: str | None = None) -> None:
         pass
 
 
+# Who wants one event per answered model call in this context (headless does); a failed call reports nothing.
+on_model_call: ContextVar[Callable[[dict], None] | None] = ContextVar("on_model_call", default=None)
+
+
 async def model_call(
     input: list[dict] | str,
     model: str | None = None,
@@ -233,7 +239,7 @@ async def model_call(
         )
 
     try:
-        return await send(input)
+        result = await send(input)
     except ThinkingRejected as e:
         if not origin:
             raise
@@ -245,4 +251,27 @@ async def model_call(
             for b in [*(content if isinstance(content, list) else []), *(msg.get("_thinking") or [] if isinstance(msg, dict) else [])]:
                 if isinstance(b, dict) and b.get("type") in THINKING_TYPES and b.get("origin") == origin:
                     b["rejected"] = True
-        return await send(input)
+        result = await send(input)
+
+    listener = on_model_call.get()
+    if listener is None or result is None:
+        return result
+
+    def report(response) -> None:
+        listener({"type": "model_call", "response_id": response.response_id, "provider": provider, "model": model_id,
+                  **{k: response.usage.get(k, 0) for k in ("input", "output", "cache_read", "cache_write")}})
+
+    if not stream:
+        report(result)
+        return result
+
+    async def reported():
+        try:
+            async for event in result:
+                if event["type"] == "response":
+                    report(event["response"])
+                yield event
+        finally:
+            await result.aclose()
+
+    return reported()

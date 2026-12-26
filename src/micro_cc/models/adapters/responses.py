@@ -60,7 +60,8 @@ def response(resp) -> Response:
     for item in resp.output:
         blocks.extend(_blocks_from_item(item))
 
-    return Response(content=blocks, usage=_usage(getattr(resp, "usage", None)))
+    return Response(content=blocks, usage=_usage(getattr(resp, "usage", None)),
+                    response_id=getattr(resp, "id", "") or "")
 
 
 async def stream_response(resp_stream) -> ResponseStream:
@@ -78,6 +79,7 @@ async def stream_response(resp_stream) -> ResponseStream:
     items = []
     usage = {}
     stop = ""
+    response_id = ""
 
     async for ev in resp_stream:
         et = ev.type
@@ -94,6 +96,8 @@ async def stream_response(resp_stream) -> ResponseStream:
             if getattr(details, "reason", "") == "max_output_tokens":
                 stop = "max_tokens"
             usage = _usage(ev.response.usage)
+            response_id = getattr(ev.response, "id", "") or ""
 
     blocks = [b for item in items for b in _blocks_from_item(item)]
-    yield {"type": "response", "response": Response(content=blocks, usage=usage, stop_reason=stop), "usage": usage}
+    yield {"type": "response", "response": Response(content=blocks, usage=usage, stop_reason=stop, response_id=response_id),
+           "usage": usage}

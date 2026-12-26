@@ -104,6 +104,8 @@ def _entry(name: str, server: dict, top: dict) -> dict | None:
         server["type"] = "sse"
     else:
         server.setdefault("type", "url")
+    if "url" in server:  # "${ERP_URL}/mcp"
+        server["url"] = _expand(str(server["url"]), dict(os.environ)) or server["url"]
     server.setdefault("name", name)
     pick = lambda k: server.get(k) if server.get(k) is not None else top.get(k)
     entry = {"server": server, "search_text": pick("search_text") or pick("description") or name}

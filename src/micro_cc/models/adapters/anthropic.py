@@ -29,6 +29,7 @@ def response(raw) -> Response:
         stop_reason=getattr(raw, "stop_reason", "") or "",
         stop_details=getattr(raw, "stop_details", None),
         id=getattr(raw, "id", "") or "",
+        response_id=getattr(raw, "id", "") or "",
         cache_miss_reason=getattr(miss, "type", "") or "",
     )
 
@@ -123,6 +124,7 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
     yield {
         "type": "response",
         "response": Response(content=content, usage=usage, stop_reason=stop_reason, stop_details=stop_details,
-                             id=message_id, cache_miss_reason=miss_reason),
+                             id=message_id, cache_miss_reason=miss_reason,
+                             response_id=message_id),
         "usage": usage,
     }

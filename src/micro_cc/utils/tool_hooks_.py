@@ -5,6 +5,10 @@ A hook file sets MATCH (regex over the whole tool name; omitted: every tool) and
     before(name, args, project_dir) -> None                (run the call as asked)
                                      | {"args": {...}}     (run it with these args instead)
                                      | {"result": "text"}  (don't run it: the model gets this text, the loop goes on)
+                                     | {"park": {"key": "writeback:T-1", "question": "Write to T-1?"}}
+                                       (a person must say yes first: the TUI asks now; headless ends NEEDS_INPUT, and
+                                       cron runs the item again with the answer. One yes lets one call with that key
+                                       through, so name the key after the action, not the args' wording)
     after(name, args, result, project_dir) -> None         (the call ran; result is what the model gets)
 Either may be async. Hooks get a copy of args. Files run in name order, each before() seeing the args the previous
 one returned; the first {"result"} wins. A leading "_" disables a file. A changed file is loaded again on the next
@@ -16,14 +20,22 @@ import asyncio
 import copy
 import importlib.util
 import inspect
+import os
 import re
 import sys
 from pathlib import Path
 
+from micro_cc.utils.helpers import frozen, inject_dirs
+
 TIMEOUT_S = 30
+
+# Park keys a person said yes to, one per answer; a call that uses one spends it. Taken out of the environment, so the
+# model's shell and subagents don't see them.
+approved: set[str] = {k for k in os.environ.pop("MICROCC_APPROVED", "").split("\n") if k}
 
 # path -> (mtime, module): a file is executed again only when it changes.
 _loaded: dict[str, tuple[float, object]] = {}
+_at_start: list | None = None  # the modules of the first load, all there is when frozen
 
 
 def hooks_dir() -> Path:
@@ -31,9 +43,12 @@ def hooks_dir() -> Path:
 
 
 def _hooks() -> list:
-    """The enabled hook modules, in file-name order; raises if one fails to load."""
-    d = hooks_dir()
-    paths = sorted(p for p in d.glob("*.py") if not p.name.startswith("_")) if d.is_dir() else []
+    """The enabled hook modules, ~/.micro-cc first, then --inject, each in file-name order; raises if one fails to load."""
+    global _at_start
+    if frozen() and _at_start is not None:
+        return _at_start
+    paths = [p for d in [hooks_dir(), *(e / "hooks" for e in inject_dirs())] for p in sorted(d.glob("*.py"))
+             if not p.name.startswith("_")]
     for gone in set(_loaded) - {str(p) for p in paths}:
         del _loaded[gone]
     modules = []
@@ -45,9 +60,10 @@ def _hooks() -> list:
             try:
                 spec.loader.exec_module(module)
             except Exception as e:
-                raise RuntimeError(f"{p.name}: {type(e).__name__}: {e}") from e
+                raise RuntimeError(f"{p}: {type(e).__name__}: {e}") from e
             _loaded[str(p)] = (mtime, module)
         modules.append(_loaded[str(p)][1])
+    _at_start = modules
     return modules
 
 
@@ -57,12 +73,14 @@ async def _call(fn, *args):
     return await asyncio.wait_for(asyncio.to_thread(fn, *args), TIMEOUT_S)
 
 
-async def before(name: str, args: dict, project_dir: str) -> tuple[dict, str | None]:
-    """(the args to run the call with, None), or (args, the text the model gets instead of running it)."""
+async def before(name: str, args: dict, project_dir: str) -> tuple[dict, str | dict[str, str] | None]:
+    """(the args to run the call with, None), (args, the text the model gets instead of running it), or
+    (args, {"key", "question"}) when a person has to approve it first."""
+    spent = set()
     try:
         modules = _hooks()
     except Exception as e:
-        return args, f"Blocked: a tool hook in {hooks_dir()} failed to load ({e}). Fix or remove it, then retry."
+        return args, f"Blocked: a tool hook failed to load ({e}). Fix or remove it, then retry."
     for module in modules:
         fn = getattr(module, "before", None)
         if fn is None or not re.fullmatch(getattr(module, "MATCH", ".*"), name):
@@ -79,7 +97,15 @@ async def before(name: str, args: dict, project_dir: str) -> tuple[dict, str | N
         if isinstance(out, dict) and isinstance(out.get("args"), dict):
             args = out["args"]
             continue
-        return args, f"Blocked by tool hook {hook}: before() returned {out!r}, not None, {{'args': ...}} or {{'result': ...}}."
+        park = out.get("park") if isinstance(out, dict) else None
+        if isinstance(park, dict) and park.get("key") and park.get("question"):
+            if park["key"] in approved:
+                spent.add(park["key"])
+                continue
+            return args, {"key": str(park["key"]), "question": str(park["question"])}
+        return args, (f"Blocked by tool hook {hook}: before() returned {out!r}, not None, {{'args': ...}}, {{'result': ...}} "
+                      f"or {{'park': {{'key': ..., 'question': ...}}}}.")
+    approved.difference_update(spent)
     return args, None
 
 

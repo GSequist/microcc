@@ -160,6 +160,7 @@ cython_debug/
 
 ### custom
 CLAUDE.md
+!cron/jobs/*/CLAUDE.md
 /projects
 .claude/
 /notes/

@@ -1,4 +1,4 @@
-"""Skill discovery: SKILL.md frontmatter from built-in, global (~/.micro-cc/skills) and project-local skills/.
+"""Skill discovery: SKILL.md frontmatter from built-in, global (~/.micro-cc/skills), --inject and project-local skills/.
 
 Later tiers override earlier ones on name collision. Name and description go in the system prompt; the body loads on demand.
 """
@@ -7,6 +7,8 @@ import os
 import re
 from pathlib import Path
 from typing import Optional
+
+from micro_cc.utils.helpers import inject_dirs
 
 # Cache keyed by project_dir ("" for builtin+global only)
 _skills_cache_by_dir: dict[str, dict] = {}
@@ -81,11 +83,13 @@ def _scan_skills_dir(skills_dir: Path) -> dict:
 
 
 def _load_skills(project_dir: str = "") -> dict:
-    """Merge built-in, global, then project-local skills (later wins); cached per project_dir."""
+    """Merge built-in, global, --inject, then project-local skills (later wins); cached per project_dir."""
     cache_key = project_dir or ""
     if cache_key not in _skills_cache_by_dir:
         skills = _scan_skills_dir(SKILLS_DIR)
         skills.update(_scan_skills_dir(GLOBAL_SKILLS_DIR))
+        for d in inject_dirs():
+            skills.update(_scan_skills_dir(d / "skills"))
         if project_dir:
             skills.update(_scan_skills_dir(Path(project_dir) / "skills"))
         _skills_cache_by_dir[cache_key] = skills

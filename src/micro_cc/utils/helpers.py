@@ -1,9 +1,12 @@
 from dotenv import load_dotenv
 from PIL import Image
 import base64
+import ctypes
 import hashlib
 import os
+from pathlib import Path
 import io
+import sys
 import warnings
 
 
@@ -317,3 +320,21 @@ def check_openrouter(model: str, base_url: str = None) -> str:
         return f"Model '{model}' not found on OpenRouter — browse exact slugs at openrouter.ai/models"
 
     return ""
+
+
+def inject_dirs() -> list[Path]:
+    """headless --inject folders (tools/ hooks/ skills/ mcps/ CLAUDE.md), read on top of ~/.micro-cc; subagents inherit them."""
+    return [Path(d) for d in os.environ.get("MICROCC_INJECT", "").split(os.pathsep) if d]
+
+
+def hide_process_env() -> None:
+    """Linux: other processes of this user (the model's shell) can't read our keys from /proc/<pid>/environ or our memory.
+    Ends at exec, so every process that holds keys calls it for itself."""
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE
+
+
+def frozen() -> bool:
+    """MICROCC_FROZEN, set by cron: tools, hooks and injected mcps stay as they were at start, and the project's own mcps/ is ignored, so a run
+    can't edit its way around its hooks or into this process."""
+    return os.environ.get("MICROCC_FROZEN") == "1"

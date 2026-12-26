@@ -95,7 +95,7 @@ def build_client(provider: str, timeout, betas: list | None = None):
     p = PROVIDERS.get(provider, {})
     if p.get("client") == "bedrock":
         # Bedrock API key auth: no boto3 needed (SigV4/profiles would require it).
-        return AsyncAnthropicBedrockMantle(api_key=api_key, aws_region=region(provider), timeout=timeout, default_headers=headers)
+        return AsyncAnthropicBedrockMantle(api_key=api_key, base_url=base_url, aws_region=region(provider), timeout=timeout, default_headers=headers)
     if p.get("client") == "vertex":
         # Google Application Default Credentials via google-auth (see ensure_package).
         return AsyncAnthropicVertex(project_id=os.getenv(p.get("project_env", "")), region=region(provider),

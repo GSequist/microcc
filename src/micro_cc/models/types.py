@@ -43,6 +43,7 @@ class Response:
     # Anthropic message id (the next call's diagnostics.previous_message_id) and the server's cache-miss verdict.
     id: str = ""
     cache_miss_reason: str = ""
+    response_id: str = ""  # any provider's; `id` stays Anthropic's, which is sent back to it
 
 
 class TextDelta(TypedDict):

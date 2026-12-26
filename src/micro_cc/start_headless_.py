@@ -10,11 +10,13 @@ import sys
 import time
 
 from micro_cc.claude_loop_ import claude_loop
-from micro_cc.utils.msg_normalize_ import interrupted_run, interrupted_text, window_base
-from micro_cc.utils.msg_store_ import MAX_RESUMES, claim_writer, load_msgs, note_resume, release_writer, store_msgs, _get_storage_dir
+from micro_cc.utils.msg_normalize_ import ASKED_TEXT, interrupted_run, interrupted_text, resolve_call, window_base
+from micro_cc.utils.msg_store_ import MAX_RESUMES, claim_writer, load_msgs, note_resume, release_writer, replace_tail, store_msgs, _get_storage_dir
 from micro_cc.models.catalog import DEFAULT_MODEL, effective_trim_budget
 from micro_cc.models.providers import any_configured
 from micro_cc.utils import status_marker
+from micro_cc.models.client import on_model_call
+from micro_cc.utils.helpers import frozen, hide_process_env
 from micro_cc.utils.inbox_store_ import peek_mail, ack_mail
 from micro_cc.utils.settings_store_ import get_setting
 
@@ -121,6 +123,31 @@ def _finalize_killed(msgs: list, sig_name: str, in_flight: list) -> str:
     if not finished:
         msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {summary}"})
     return summary
+
+
+def _answer_call(project_dir: str, msgs: list, call_id: str, answer: str) -> list | None:
+    """msgs with answer as the result of the question the last run stopped on; None when that call isn't waiting."""
+    for i in range(len(msgs) - 1, max(len(msgs) - 4, -1), -1):
+        content = msgs[i].get("content")
+        if msgs[i].get("role") == "assistant" and isinstance(content, list) and any(
+                b.get("type") == "tool_use" and b.get("id") == call_id and resolve_call(b)[0] == "ask_user_question_tool_"
+                for b in content):
+            break
+    else:
+        return None
+    after = msgs[i + 1:]
+    if not after or after[0].get("role") != "user" or not isinstance(after[0].get("content"), list):
+        return None
+    results, tail = after[0], after[1:]
+    old = next((r.get("content") for r in results["content"] if r.get("tool_use_id") == call_id), None)
+    if old == answer and not tail:  # the same answer again, after a run that died before the model replied
+        return msgs
+    paused = len(tail) == 1 and str(tail[0].get("content")).startswith("STATUS: PAUSED")
+    if not (isinstance(old, str) and (old == ASKED_TEXT or old.startswith("Not run:")) and (paused or not tail)):
+        return None
+    blocks = [{"type": "tool_result", "tool_use_id": call_id, "content": answer} if r.get("tool_use_id") == call_id else r
+              for r in results["content"]]
+    return replace_tail(project_dir, msgs, i + 1, [{**results, "content": blocks}])
 
 
 async def _stop_background_work() -> None:
@@ -266,7 +293,7 @@ def _end_wake(orchestrator: bool, project_dir: str, wake_buf: list) -> None:
 async def run_headless(
     project_dir, prompt, model=DEFAULT_MODEL, max_loops=None, verbose=False,
     *, kill_state: dict | None = None, registered: bool = False, wait_timeout: float = WAIT_TIMEOUT_S,
-    no_subagents: bool = False, stream: bool = False, run_id: str | None = None,
+    no_subagents: bool = False, stream: bool = False, run_id: str | None = None, answer_call: str | None = None,
 ):
     """Run prompt to completion (prompt None = resume the unanswered tail); a top-level run then stays up for
     subagent checkpoints, watch events and mail. Every step is logged to headless_events.jsonl."""
@@ -274,10 +301,12 @@ async def run_headless(
     started = time.monotonic()
     result = {"status": "FAILED", "summary": "micro-cc crashed (traceback in headless_events.jsonl)", "body": "",
               "outcome": "failed", "reason": "crashed", "decided_by": "harness"}
+    listening = on_model_call.set(lambda event: _log_event(project_dir, run_id, event, stream))
     try:
         result = await _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered,
-                                     wait_timeout, no_subagents, run_id, stream)
+                                     wait_timeout, no_subagents, run_id, stream, answer_call)
     finally:
+        on_model_call.reset(listening)
         # An app calling run_headless ticket after ticket in one process must not keep one lock per project; the
         # Postgres copy (when on) is sent the last rows first, before a container is wiped.
         release_writer(project_dir)
@@ -293,7 +322,7 @@ async def run_headless(
 
 
 async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered, wait_timeout,
-                        no_subagents, run_id, stream):
+                        no_subagents, run_id, stream, answer_call=None):
     from micro_cc.tools import monitor_watch_
     max_tokens = effective_trim_budget(model)
     caller_project_dir = os.environ.get("MICROCC_CALLER_PROJECT_DIR")
@@ -315,9 +344,15 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     if no_subagents and not os.environ.get(_SUBAGENT_ENV):
         os.environ[_SUBAGENT_ENV] = _NO_SUBAGENTS  # a subagent's own marker already refuses spawns
     msgs = load_msgs(project_dir)
+    if answer_call:  # the prompt is that question's result, and the run goes on from it
+        answered = _answer_call(project_dir, msgs, answer_call, prompt)
+        if answered is None:
+            return {"status": "FAILED", "summary": f"no question {answer_call} is waiting for an answer here", "body": "",
+                    **_why("stopped", "no_pending_question")}
+        msgs, prompt = answered, None
     _log_event(project_dir, run_id, {"type": "run_start", "model": model, "resume": prompt is None, "rows": len(msgs),
                                      "interrupted": interrupted_run(msgs), "prompt": prompt or ""}, stream)
-    if prompt is None:  # --resume: continue the run the transcript left unanswered
+    if prompt is None and not answer_call:  # --resume: continue the run the transcript left unanswered
         if not interrupted_run(msgs):
             return {"status": "DONE", "summary": "nothing to resume: the last run finished", "body": "",
                     **_why("done", "nothing_to_resume")}
@@ -375,7 +410,9 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
                     _write_activity(project_dir, "model")
                     _fold_mail(msgs, project_dir)
                 elif etype == "question_asked":
-                    paused_question = {"name": event["name"], "input": event["input"]}
+                    paused_question = {"id": event["id"], "name": event["name"], "input": event["input"]}
+                elif etype == "parked":  # a tool hook wants a person's approval for one call
+                    paused_question = {"name": "park", "input": {"text": event["question"], "key": event["key"]}}
                 elif etype == "final_text":
                     final_content = msgs[-1]["content"]
                 elif etype == "error":
@@ -471,11 +508,12 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
         return {"status": "PAUSED", "summary": summary, "body": "", **_why("stopped", "loop_limit")}
 
     if paused_question is not None:
-        summary = _summarize_question(paused_question)
+        parked = paused_question["name"] == "park"
+        summary = paused_question["input"]["text"][:150] if parked else _summarize_question(paused_question)
         msgs.append({"role": "assistant", "content": f"STATUS: PAUSED — {summary}"})
         store_msgs(project_dir, msgs)
         return {"status": "PAUSED", "summary": summary, "body": json.dumps(paused_question),
-                **_why("needs_input", "question"), "question": paused_question["input"]}
+                **_why("needs_input", "parked" if parked else "question"), "question": paused_question["input"] if parked else {**paused_question["input"], "call_id": paused_question["id"]}}
 
     if error_msg:
         msgs.append({"role": "assistant", "content": f"STATUS: FAILED — {error_msg}"})
@@ -496,6 +534,27 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
 def _why(outcome: str, reason: str, decided_by: str = "harness") -> dict[str, str]:
     """The typed half of a run result: what happened, why, and whether the harness or the model decided it."""
     return {"outcome": outcome, "reason": reason, "decided_by": decided_by}
+
+
+def _inject_problem() -> str | None:
+    """Why the --inject folders can't be used: one is missing, or a tool or hook in them fails to load."""
+    from micro_cc.tools import search_tool_
+    from micro_cc.utils import tool_hooks_
+    from micro_cc.utils.helpers import inject_dirs
+    for d in inject_dirs():
+        if not d.is_dir():
+            return f"--inject {d} is not a folder"
+    search_tool_.catalog()
+    search_tool_.get_effective_mcp_catalog()
+    dirs = {str(d / "tools") for d in inject_dirs()}
+    for path, (_, _, error) in search_tool_._user_files.items():
+        if error and os.path.dirname(path) in dirs:
+            return f"tool {path} failed to load: {error}"
+    try:
+        tool_hooks_._hooks()
+    except Exception as e:
+        return f"tool hook failed to load: {e}"
+    return None
 
 
 def print_result(result):
@@ -575,6 +634,10 @@ def _spawn_detached(args, raw_prompt: str, project_dir: str, model: str) -> int:
         argv.append("--verbose")
     if args.resume:
         argv.append("--resume")
+    if args.answer_call:
+        argv += ["--answer-call", args.answer_call]
+    if os.environ.get("MICROCC_RUN_ID"):  # the caller's run: cron finds what is still running of it by this
+        argv += ["--run-id", f"{os.environ['MICROCC_RUN_ID']}/sub-{int(time.time())}-{os.getpid()}"]
 
     r, w = os.pipe()
     with open(log_path, "a") as log:
@@ -637,7 +700,7 @@ def _send_verdict(fd: int, line: str) -> None:
 
 
 async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, wait_timeout, no_subagents=False, stream=False,
-                   run_id=None):
+                   run_id=None, answer_call=None):
     """Run headless with CLI signal handling (graceful on first, exit on second)."""
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
@@ -656,7 +719,7 @@ async def _run_cli(project_dir, prompt, model, max_loops, verbose, registered, w
         return await run_headless(
             project_dir, prompt, model=model, max_loops=max_loops, verbose=verbose,
             kill_state=kill_state, registered=registered, wait_timeout=wait_timeout, no_subagents=no_subagents,
-            stream=stream, run_id=run_id,
+            stream=stream, run_id=run_id, answer_call=answer_call,
         )
     finally:
         if os.path.isdir(project_dir):  # a refused run created nothing; don't make its storage dir here
@@ -699,6 +762,9 @@ def start_headless_():
                          help="Continue the run this project_dir's history left unanswered (crash, kill -9). "
                          "No prompt. Exits DONE when there is nothing to resume; gives up after "
                          f"{MAX_RESUMES} resumes of the same tail.")
+    parser.add_argument("--answer-call", default=None, metavar="ID",
+                         help="The prompt answers the question a PAUSED run asked (question.call_id in its result): it becomes "
+                         "that call's result and the run goes on. Refused if the call isn't waiting.")
     parser.add_argument("--verbose", action="store_true",
                          help="Stream tool calls/results to stderr as they happen")
     parser.add_argument("--no-subagents", action="store_true",
@@ -709,17 +775,32 @@ def start_headless_():
     parser.add_argument("--disallowed-tools", default=None,
                          help="Comma-separated tool names never offered and refused if called (subagents inherit it), "
                          "e.g. memory_,search_history_. To stop subagent spawns use --no-subagents.")
+    parser.add_argument("--inject", action="append", default=[], metavar="DIR",
+                         help="Folder with this run's own tools/ hooks/ skills/ mcps/ and CLAUDE.md, on top of ~/.micro-cc "
+                         "(repeatable; subagents inherit it). Its tools are offered from the first turn.")
     parser.add_argument("--run-id", default=None,
                          help="Caller's id for this run (a cron run row): stamped on every event and on the result.")
     parser.add_argument("--foreground", action="store_true",
                          help="Subagent spawns only: run in this process and block until done "
                          "instead of detaching (the old `&`-less behavior).")
     args = parser.parse_args()
+    hide_process_env()
     # Env, not globals: the loop reads these per turn, and bash_-spawned subagents inherit the same limits.
     if args.skills is not None:
         os.environ["MICROCC_SKILLS"] = args.skills
     if args.disallowed_tools is not None:
         os.environ["MICROCC_DISALLOWED_TOOLS"] = args.disallowed_tools
+    if args.inject:
+        os.environ["MICROCC_INJECT"] = os.pathsep.join(os.path.abspath(os.path.expanduser(d)) for d in args.inject)
+    if args.run_id and "/sub-" not in args.run_id:
+        os.environ["MICROCC_RUN_ID"] = args.run_id
+    if args.inject or frozen():  # frozen: this load is the one that counts, before the model runs
+        problem = _inject_problem()
+        if problem:  # a job without its tools or policy hooks must not run
+            result = {"status": "FAILED", "summary": problem, "body": "", **_why("failed", "bad_inject")}
+            print(json.dumps({**result, "run_id": args.run_id, "project_dir": args.project_dir})
+                  if args.output_format != "text" else f"x FAILED — {problem}")
+            sys.exit(1)
 
     # Child of a detached spawn: take the verdict fd out of the environment so
     # this run's own bash_ children never inherit it.
@@ -733,6 +814,9 @@ def start_headless_():
 
     if args.resume and args.prompt is not None:
         print("Error: --resume continues the unanswered run; it takes no prompt", file=sys.stderr)
+        sys.exit(1)
+    if args.resume and args.answer_call:
+        print("Error: --answer-call takes the answer as its prompt; it can't be used with --resume", file=sys.stderr)
         sys.exit(1)
     raw_prompt = args.prompt if args.prompt is not None else ("" if args.resume else sys.stdin.read())
     if not args.resume and (not raw_prompt or not raw_prompt.strip()):
@@ -758,12 +842,12 @@ def start_headless_():
     elif is_subagent and not args.foreground:
         sys.exit(_spawn_detached(args, raw_prompt.strip(), project_dir, model))
 
-    prompt = None if args.resume else _build_prompt(raw_prompt.strip(), args.files, args.no_subagents)
+    prompt = None if args.resume else _build_prompt(raw_prompt.strip(), args.files, args.no_subagents and not args.answer_call)
     wait_timeout = WAIT_TIMEOUT_S if args.wait_timeout is None else args.wait_timeout
     try:
         result = asyncio.run(_run_cli(
             project_dir, prompt, model, args.max_loops, args.verbose, registered, wait_timeout, args.no_subagents,
-            stream=args.output_format == "stream-json", run_id=args.run_id,
+            stream=args.output_format == "stream-json", run_id=args.run_id, answer_call=args.answer_call,
         ))
     except Exception as e:  # a harness bug: leave its traceback where the run's other events are
         import traceback

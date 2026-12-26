@@ -95,7 +95,8 @@ def response(raw, *, reasoning: Reasoning = "none") -> Response:
             provider_data={"google": google} if google.get("thought_signature") else {},
         ))
     finish = getattr(raw.choices[0], "finish_reason", None) or ""
-    return Response(content=blocks, usage=_usage(raw), stop_reason=_STOP.get(finish, finish))
+    return Response(content=blocks, usage=_usage(raw), stop_reason=_STOP.get(finish, finish),
+                    response_id=getattr(raw, "id", "") or "")
 
 
 async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> ResponseStream:
@@ -106,10 +107,12 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
     tool_calls = {}  # index -> {id, name, args}; insertion order is call order
     usage = {}
     finish = ""
+    response_id = ""
 
     async for chunk in raw_stream:
         # include_usage may produce a choices=[] trailer on any chat backend.
         usage.update(_usage(chunk))
+        response_id = getattr(chunk, "id", "") or response_id
         if not chunk.choices:
             continue
         finish = getattr(chunk.choices[0], "finish_reason", None) or finish
@@ -186,5 +189,5 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
             id=tc["id"] or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
             provider_data={"google": tc["google"]} if tc["google"] else {},
         ))
-    result = Response(content=blocks, usage=usage, stop_reason=_STOP.get(finish, finish))
+    result = Response(content=blocks, usage=usage, stop_reason=_STOP.get(finish, finish), response_id=response_id)
     yield {"type": "response", "response": result, "usage": usage}

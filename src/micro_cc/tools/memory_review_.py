@@ -4,7 +4,7 @@ from micro_cc.models import model_call
 from micro_cc.models.schema import function_to_schema
 from micro_cc.tools.memory_tool_ import memory_
 from micro_cc.tools.search_history_tool_ import search_history_
-from micro_cc.utils import memory_store_
+from micro_cc.utils import memory_store_, tool_hooks_
 from micro_cc.utils.msg_store_ import store_memory_review_recap
 from micro_cc.utils.tokenization_simple import save_token_stats, token_stats
 
@@ -95,7 +95,11 @@ async def review_memory(new_summary: str, model: str, project_dir: str) -> None:
                 if fn is None:
                     result = f"Error: unexpected tool '{b.name}' in memory review."
                 else:
-                    result = await fn(**b.input, project_dir=project_dir)
+                    # The same hooks as in the loop: a policy on memory_ holds here too. Nobody can approve a parked call here.
+                    args, instead = await tool_hooks_.before(b.name, b.input, project_dir)
+                    if isinstance(instead, dict):
+                        instead = f"Not run: it needs a person's approval ({instead['key']})."
+                    result = instead if instead is not None else await fn(**args, project_dir=project_dir)
 
                     # TUI recap: applied memory_ writes only
                     if b.name == "memory_":

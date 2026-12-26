@@ -72,7 +72,10 @@ def _load() -> dict:
 
     if not _SETTINGS_PATH.exists():
         defaults = _defaults()
-        _save(defaults)  # write-through: ensure real file for direct reads
+        try:
+            _save(defaults)  # write-through: ensure real file for direct reads
+        except PermissionError:  # a container that keeps ~/.micro-cc read-only
+            pass
         return defaults
     try:
         store = json.loads(_SETTINGS_PATH.read_text())

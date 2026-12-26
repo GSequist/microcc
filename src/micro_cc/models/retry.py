@@ -10,6 +10,7 @@ import asyncio
 import os
 import re
 import sys
+import time
 
 BASE_SLEEP = 2
 
@@ -26,14 +27,27 @@ def first_event_timeout(default: float) -> float:
     return default
 
 
-async def prime_stream(gen, timeout: float):
-    """Await `gen`'s first item under `timeout`; return a generator that replays it then continues.
-    Raises TimeoutError (closing `gen` first); CancelledError passes through untouched."""
+async def prime_stream(gen, timeout: float, received=lambda: 0, ceiling: float = 480):
+    """Await `gen`'s first item; return a generator that replays it then continues. Raises TimeoutError (closing `gen`
+    first) after `timeout` with no new bytes (`received()`, so keep-alive comments count), or after `ceiling` in all.
+    CancelledError passes through untouched."""
+    task = asyncio.ensure_future(anext(gen))
+    seen, end = 0, time.monotonic() + max(timeout, ceiling)
     try:
-        first = await asyncio.wait_for(anext(gen), timeout=timeout)
-    except asyncio.TimeoutError:
+        while not (await asyncio.wait({task}, timeout=min(timeout, max(end - time.monotonic(), 0))))[0]:
+            got = received()
+            if got == seen or time.monotonic() >= end:
+                break
+            seen = got
+    finally:
+        timed_out = not task.done()
+        if timed_out:
+            task.cancel()
+            await asyncio.wait({task})
+    if timed_out:
         await gen.aclose()
-        raise
+        raise asyncio.TimeoutError
+    first = task.result()
 
     async def _replay():
         yield first
@@ -85,7 +99,8 @@ async def _open(send, *, stream, decode, decode_stream, timeout, retries, label)
         try:
             raw = await send()
             if stream:
-                return await prime_stream(decode_stream(raw), timeout)
+                http = getattr(raw, "response", None)  # the SDK stream's HTTP response
+                return await prime_stream(decode_stream(raw), timeout, lambda: getattr(http, "num_bytes_downloaded", 0))
             return decode(raw)
         except Exception as e:
             if is_thinking_rejection(e):

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ["HOME"] = tempfile.mkdtemp(prefix="mcc_memrev_")
 os.environ.pop("MICRO_CC_POSTGRES_URL", None)
@@ -46,6 +47,21 @@ class MemoryReviewTests(unittest.TestCase):
         self.assertIn("prefers_short_docstrings", [it["key"] for it in memory_store_.list_memories()])
         self.assertIn("+ prefers_short_docstrings", load_memory_review_recap(project)["recap"])
 
+
+    def test_a_tool_hook_can_stop_a_review_edit(self):
+        add = SimpleNamespace(type="tool_use", id="t1", name="memory_", input={"action": "add", "key": "hooked", "content": "x",
+                              "description": "A fact that the policy hook refuses."})
+        replies = iter([SimpleNamespace(content=[add], usage={}), SimpleNamespace(content=[], usage={})])
+
+        async def fake_model_call(msgs, model, **kw):
+            return next(replies)
+
+        async def refuse(name, args, project_dir):
+            return args, "Proposed for review"
+
+        with patch.object(memory_review_, "model_call", fake_model_call), patch.object(memory_review_.tool_hooks_, "before", refuse):
+            asyncio.run(memory_review_.review_memory("x", "fake", tempfile.mkdtemp()))
+        self.assertNotIn("hooked", [it["key"] for it in memory_store_.list_memories()])
 
     def test_a_failing_review_is_logged_not_swallowed(self):
         async def broken(msgs, model, **kw):

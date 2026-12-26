@@ -23,6 +23,8 @@ from micro_cc import start_headless_ as headless  # noqa: E402
 from micro_cc.utils import memory_store_, tool_hooks_  # noqa: E402
 from test_use_tool_dispatcher import CALLS, LoopCase, Scripted, direct, final, turn, use  # noqa: E402
 
+from test_use_tool_dispatcher import loop_mod  # noqa: E402
+
 
 class HookCase(LoopCase):
     def setUp(self):
@@ -45,6 +47,49 @@ class HookCase(LoopCase):
         msgs = []
         await self.run_loop(Scripted(turn(use("w1", "get_weather", {"city": city})), final("done")), msgs)
         return [r["content"] for r in self.results(msgs)], list(CALLS), msgs
+
+
+class ParkTests(HookCase):
+    PARK = """
+        MATCH = "get_weather"
+        def before(name, args, project_dir):
+            return {"park": {"key": "look:" + args["city"], "question": "Look up " + args["city"] + "?"}}
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.hook("ask.py", self.PARK)
+        self.addCleanup(tool_hooks_.approved.clear)
+
+    async def run_calls(self, *cities, surface="headless", say=None):
+        """One turn per city; (events, results the model got, what ran)."""
+        msgs, events = [], []
+        turns = [turn(use(f"w{i}", "get_weather", {"city": c})) for i, c in enumerate(cities)]
+        with patch.object(loop_mod, "model_call", Scripted(*turns, final("done"))):
+            async for ev in loop_mod.claude_loop("go", msgs, project_dir=self.tmp.name, dangerous_tools=set(), surface=surface):
+                events.append(ev)
+                if ev["type"] == "approval_request":
+                    ev["approval"]["approved"] = say
+        return events, [r["content"] for r in self.results(msgs)], list(CALLS)
+
+    async def test_headless_ends_with_the_question(self):
+        events, results, ran = await self.run_calls("Wien")
+        self.assertEqual(events[-1], {"type": "parked", "key": "look:Wien", "question": "Look up Wien?"})
+        self.assertEqual(ran, [])
+        self.assertIn("needs a person's approval", results[0])
+
+    async def test_one_yes_lets_one_call_through(self):
+        tool_hooks_.approved.add("look:Wien")
+        events, results, ran = await self.run_calls("Wien", "Wien")
+        self.assertEqual((results[0], ran, events[-1]["type"]), ("Wien 21c", [("Wien", "c")], "parked"))
+
+    async def test_tui_asks_on_the_spot(self):
+        for say, expected in ((True, [("Wien", "c")]), (False, [])):
+            CALLS.clear()
+            events, _, ran = await self.run_calls("Wien", surface="tui", say=say)
+            asked = [e for e in events if e["type"] == "approval_request"]
+            self.assertEqual((len(asked), asked[0]["input"]["description"], ran), (1, "Look up Wien?", expected))
+            self.assertIn("final_text", [e["type"] for e in events])
 
 
 class BeforeTests(HookCase):

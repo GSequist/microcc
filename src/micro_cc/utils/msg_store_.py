@@ -1,6 +1,7 @@
 import datetime
 import fcntl
 import json
+from itertools import islice
 import os
 import shutil
 import sys
@@ -307,6 +308,29 @@ def _rewrite_all(project_dir: str, msgs, raw: bool = False) -> None:
     _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
     if not raw and msgs:
         msgs[0][EPOCH_KEY] = _rewinds[project_dir]  # the list that replaced the rows is the current one
+
+
+def replace_tail(project_dir: str, msgs: list, keep: int, rows: list) -> list:
+    """Put rows in place of everything after msgs[:keep], in one local rename; returns the new list."""
+    _require_writer(project_dir)
+    at = window_base(msgs) + keep
+    _replica_cut(project_dir, at)  # first: a shorter copy is simply appended to, a differing one is a conflict
+    jsonl_path = _get_storage_dir(project_dir) / "messages.jsonl"
+
+    def lines():
+        with open(jsonl_path, encoding="utf-8") as f:
+            yield from islice(f, at)
+        for m in rows:
+            yield json.dumps(normalize_message(m)) + "\n"
+
+    with _get_lock(project_dir):
+        _atomic_write_text(jsonl_path, lines())
+        _persisted[project_dir] = (at + len(rows), jsonl_path.stat().st_size)
+        _rewinds[project_dir] = _rewinds.get(project_dir, 0) + 1
+    new = msgs[:keep] + rows
+    new[0][EPOCH_KEY] = _rewinds[project_dir]
+    _replicate(project_dir)
+    return new
 
 
 # ---------------------------------------------------------------------------

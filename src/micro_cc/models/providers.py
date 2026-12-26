@@ -53,6 +53,8 @@ def credentials(provider: str) -> tuple:
     if base_url and "{project}" in base_url:  # Google Cloud: project id lives in the URL path
         base_url = base_url.replace("{project}", os.getenv(p.get("project_env", ""), ""))
     api_key = os.getenv(p.get("api_key_env", "")) or p.get("api_key", "")
+    if os.getenv("MICROCC_KEY_PROXY") and p.get("api_key_env"):  # under cron: api_key is a stand-in, cron's proxy puts in the real one
+        base_url = f"{os.environ['MICROCC_KEY_PROXY']}/model-{provider}"
     return base_url, api_key
 
 

@@ -115,8 +115,14 @@ def _ensure_memory_table(conn) -> None:
             )
         """)
         cur.execute("ALTER TABLE micro_cc_memory ADD COLUMN IF NOT EXISTS project_hash TEXT NOT NULL DEFAULT ''")
-        cur.execute("ALTER TABLE micro_cc_memory DROP CONSTRAINT IF EXISTS micro_cc_memory_pkey")
-        cur.execute("ALTER TABLE micro_cc_memory ADD CONSTRAINT micro_cc_memory_pkey PRIMARY KEY (project_hash, key)")
+        # Tables from before project scopes have the key on (key) alone: rebuilt once, never on a normal start.
+        cur.execute("""
+            SELECT count(*) FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+            WHERE c.conrelid = 'micro_cc_memory'::regclass AND c.contype = 'p' AND a.attname IN ('project_hash', 'key')
+        """)
+        if cur.fetchone()[0] != 2:
+            cur.execute("ALTER TABLE micro_cc_memory DROP CONSTRAINT IF EXISTS micro_cc_memory_pkey, "
+                        "ADD CONSTRAINT micro_cc_memory_pkey PRIMARY KEY (project_hash, key)")
     _memory_table_ready = True
 
 
@@ -157,8 +163,15 @@ def _ensure_checkpoints_table(conn) -> None:
 
 
 def ensure_all(conn) -> None:
-    _ensure_sessions_table(conn)
-    _ensure_messages_table(conn)
-    _ensure_checkpoints_table(conn)
-    _ensure_memory_table(conn)
-    _ensure_settings_table(conn)
+    """Create or upgrade the tables, one process at a time: CREATE ... IF NOT EXISTS fails when two run it together."""
+    if all((_sessions_table_ready, _messages_table_ready, _checkpoints_table_ready, _memory_table_ready, _settings_table_ready)):
+        return
+    conn.execute("SELECT pg_advisory_lock(hashtext('micro_cc_schema')::bigint)")
+    try:
+        _ensure_sessions_table(conn)
+        _ensure_messages_table(conn)
+        _ensure_checkpoints_table(conn)
+        _ensure_memory_table(conn)
+        _ensure_settings_table(conn)
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(hashtext('micro_cc_schema')::bigint)")

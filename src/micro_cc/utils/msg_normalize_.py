@@ -229,6 +229,7 @@ _MAY_HAVE_RUN_NOTE = (
     "inbox it touched) before repeating it, and do not assume it succeeded or failed."
 )
 _ARGS_SHOWN = 120
+ASKED_TEXT = "Asked. No answer yet; it arrives in a later message."  # result of a question the run stopped on
 
 
 def interrupted_text(block, started: bool = True) -> str:

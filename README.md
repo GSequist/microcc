@@ -42,7 +42,7 @@ Type `/login` on first run, `/` for commands. `microcc-headless` runs a single p
 
 ## Scheduled runs
 
-`micro_cc.cron` (with `pip install "micro-cc[postgres]"`) runs `microcc-headless` over queued work items from cron, on any number of machines: Postgres claims (`skip locked`), a lease kept while the headless process lives, dedup by request id, questions a run asks a person (`cron_waits`), and memory/skill proposals for review (`cron_proposals`). `runner.decide()` maps the headless JSON result (`outcome`, `reason`) to the next step: resume after a kill or crash, back off on provider errors, wait on a question. Your project supplies fetching, write-back and notifying; [examples/cron_tickets.py](examples/cron_tickets.py) is the starting point.
+[cron/](cron) is a folder you copy into your own project and build into a container image. It runs `microcc-headless` over queued work items and keeps your keys out of the agent. See [cron/README.md](cron/README.md).
 
 ## License
 
