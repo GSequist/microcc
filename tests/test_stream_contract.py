@@ -1,4 +1,4 @@
-"""What model_call's streams, errors and conversions promise every consumer (this loop and tvagonagent-harness). Fakes only."""
+"""What model_call's streams, errors and conversions promise every consumer. Fakes only."""
 
 from pathlib import Path
 from types import SimpleNamespace as NS
