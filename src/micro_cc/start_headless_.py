@@ -323,7 +323,7 @@ async def run_headless(
 
 async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_state, registered, wait_timeout,
                         no_subagents, run_id, stream, answer_call=None):
-    from micro_cc.tools import monitor_watch_
+    from micro_cc.tools import mcp_client_, monitor_watch_
     max_tokens = effective_trim_budget(model)
     caller_project_dir = os.environ.get("MICROCC_CALLER_PROJECT_DIR")
     if not registered and caller_project_dir and caller_project_dir != project_dir:
@@ -488,6 +488,8 @@ async def _run_headless(project_dir, prompt, model, max_loops, verbose, kill_sta
     # Backstop: a `cmd &` still alive (a subagent's, or a server) would hang the drain below on its output pipe.
     from micro_cc.tools.bash_tool import kill_background_processes
     kill_background_processes()
+    for slot in mcp_client_._stdio.values():
+        slot["stop"].set()  # its task holds the server open until told: the drain would wait forever
 
     try:
         await _drain_background_tasks()
@@ -783,7 +785,7 @@ def start_headless_():
                          "e.g. memory_,search_history_. To stop subagent spawns use --no-subagents.")
     parser.add_argument("--tools", default=None,
                         help="Comma-separated tool names: only these are offered and accepted (subagents inherit it). "
-                        "A listed tool is offered from the first turn, discoverable ones too.")
+                        "A listed tool is offered from the first turn, discoverable ones too. MCP servers in mcps/ keep working.")
     parser.add_argument("--inject", action="append", default=[], metavar="DIR",
                          help="Folder with this run's own tools/ hooks/ skills/ mcps/ and CLAUDE.md, on top of ~/.micro-cc "
                          "(repeatable; subagents inherit it). Its tools are offered from the first turn.")

@@ -8,6 +8,7 @@ from micro_cc.utils import settings_store_
 NOTES = {
     "0.2.166": [
         "Headless --tools a,b: the run gets only the tools you name, handy for small local models",
+        "Headless no longer hangs on exit after using a local (stdio) MCP server",
     ],
     "0.2.165": [
         "Headless --resume now sends a failed model call again, with the same history",

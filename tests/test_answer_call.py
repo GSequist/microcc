@@ -36,6 +36,9 @@ def _sse(output: list) -> bytes:
     return "".join(f"event: {e['type']}\ndata: {json.dumps({**e, 'sequence_number': n})}\n\n" for n, e in enumerate(events)).encode()
 
 
+from test_mcp import SERVER
+
+
 @pytest.fixture
 def model(tmp_path):
     """replies: one scripted output per request; bodies: what was asked."""
@@ -114,6 +117,21 @@ def test_tools_is_an_allowlist(model):
     assert headless("Go.", "--tools", "read_,chart_")[-1]["status"] == "DONE"
     assert sorted(t["name"] for t in bodies[0]["tools"]) == ["chart_", "read_"]
     assert "is disabled for this run" in json.dumps(bodies[1]["input"])
+
+
+def test_tools_keeps_the_servers_in_mcps(model, tmp_path):
+    replies, bodies, headless = model
+    (tmp_path / "srv.py").write_text(SERVER)
+    (tmp_path / "inject" / "mcps").mkdir(parents=True)
+    (tmp_path / "inject" / "mcps" / "t.json").write_text(json.dumps({"mcpServers": {"t": {"command": sys.executable, "args": [str(tmp_path / "srv.py")]}}}))
+    add = [{"type": "function_call", "id": "fc_5", "call_id": "call_add", "name": "search_tools",
+            "arguments": json.dumps({"action": "add", "names": "t"}), "status": "completed"}]
+    use = [{"type": "function_call", "id": "fc_6", "call_id": "call_use", "name": "use_tool_",
+            "arguments": json.dumps({"name": "echo_v2", "args": {"text": "pong-1"}}), "status": "completed"}]
+    replies += [add, use, DONE]
+    assert headless("Go.", "--tools", "read_", "--inject", str(tmp_path / "inject"))[-1]["status"] == "DONE"
+    assert sorted(t["name"] for t in bodies[0]["tools"]) == ["read_", "search_tools", "use_tool_"]
+    assert "pong-1|" in json.dumps(bodies[2]["input"])
 
 
 @pytest.mark.parametrize("alive_for, ceiling, arrives", [(1.0, 5, True), (0.0, 5, False), (3.0, 0.7, False)])

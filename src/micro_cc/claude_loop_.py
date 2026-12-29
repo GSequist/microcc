@@ -31,6 +31,7 @@ from micro_cc.tools.search_tool_ import (
     catalog,
     get_effective_mcp_catalog,
     find_tool_schema,
+    MCP_CATALOG,
     parse_names,
     schema_text,
     MCP_RESOLVED,
@@ -202,6 +203,10 @@ async def claude_loop(
     # MICROCC_TOOLS (headless --tools): the opposite list, only these.
     allowed = {t.strip() for t in os.environ.get("MICROCC_TOOLS", "").split(",") if t.strip()}
     if allowed:
+        # Servers from mcps/ folders keep working, through search_tools; the builtin ones stay out.
+        mcp_catalog = {n: e for n, e in mcp_catalog.items() if e is not MCP_CATALOG.get(n)}
+        if mcp_catalog:
+            allowed |= {"search_tools", "use_tool_"}
         offered = {(t.func if isinstance(t, partial) else t).__name__ for t in default_tools}
         default_tools += [e["func"] for name, e in catalog().items() if name in allowed - offered]  # no search_tools needed
         default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ in allowed]
@@ -465,7 +470,7 @@ async def claude_loop(
                     if reason:
                         c["error"] = f"Error: {reason}"
                         continue
-                    if inner in disallowed or (allowed and inner not in allowed):
+                    if inner in disallowed:
                         c["error"] = f"Error: tool '{inner}' is disabled for this run. Do the work without it."
                         continue
 
@@ -491,6 +496,9 @@ async def claude_loop(
                         if invalid:
                             c["error"] = f"Error: invalid args for '{inner}': {invalid}. Schema:\n{schema_text(schema)}"
                             continue
+                    if allowed and inner not in allowed and inner not in mcp_routing:  # routed: a server from mcps/
+                        c["error"] = f"Error: tool '{inner}' is disabled for this run. Do the work without it."
+                        continue
                     if inner not in tools and inner not in mcp_routing:
                         c["error"] = (f"Error: tool '{inner}' does not exist. Use search_tools "
                                       "to discover available tools, add it, then call it via use_tool_.")
@@ -599,7 +607,7 @@ async def claude_loop(
                         for t_name in parse_names(inner_args.get("names")):
                             if t_name in deferred and t_name not in core_schemas:
                                 tools.setdefault(t_name, deferred[t_name]["func"])
-                            elif t_name in MCP_RESOLVED and t_name not in resolved_mcp_names:
+                            elif t_name in mcp_catalog and t_name in MCP_RESOLVED and t_name not in resolved_mcp_names:
                                 _register_mcp(t_name, MCP_RESOLVED[t_name]["routing"])
 
                     # Keyed on result shape, not tool name: images go in as real tool_result image blocks.
