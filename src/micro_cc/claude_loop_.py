@@ -202,6 +202,8 @@ async def claude_loop(
     # MICROCC_TOOLS (headless --tools): the opposite list, only these.
     allowed = {t.strip() for t in os.environ.get("MICROCC_TOOLS", "").split(",") if t.strip()}
     if allowed:
+        offered = {(t.func if isinstance(t, partial) else t).__name__ for t in default_tools}
+        default_tools += [e["func"] for name, e in catalog().items() if name in allowed - offered]  # no search_tools needed
         default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ in allowed]
     default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ not in disallowed]
     tool_schemas = []

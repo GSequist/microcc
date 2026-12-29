@@ -783,7 +783,7 @@ def start_headless_():
                          "e.g. memory_,search_history_. To stop subagent spawns use --no-subagents.")
     parser.add_argument("--tools", default=None,
                         help="Comma-separated tool names: only these are offered and accepted (subagents inherit it). "
-                        "Tools loaded on demand also need search_tools and use_tool_.")
+                        "A listed tool is offered from the first turn, discoverable ones too.")
     parser.add_argument("--inject", action="append", default=[], metavar="DIR",
                          help="Folder with this run's own tools/ hooks/ skills/ mcps/ and CLAUDE.md, on top of ~/.micro-cc "
                          "(repeatable; subagents inherit it). Its tools are offered from the first turn.")

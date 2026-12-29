@@ -111,8 +111,8 @@ def test_tools_is_an_allowlist(model):
     write = [{"type": "function_call", "id": "fc_4", "call_id": "call_w", "name": "write_",
               "arguments": json.dumps({"file_path": "x.txt", "content": "no"}), "status": "completed"}]
     replies += [write, DONE]
-    assert headless("Go.", "--tools", "read_,grep_")[-1]["status"] == "DONE"
-    assert sorted(t["name"] for t in bodies[0]["tools"]) == ["grep_", "read_"]
+    assert headless("Go.", "--tools", "read_,chart_")[-1]["status"] == "DONE"
+    assert sorted(t["name"] for t in bodies[0]["tools"]) == ["chart_", "read_"]
     assert "is disabled for this run" in json.dumps(bodies[1]["input"])
 
 
