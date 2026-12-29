@@ -6,6 +6,9 @@ from micro_cc.utils import settings_store_
 
 # Key = the version the next publish ships: run `./publish.sh --next`. Versions without an entry show nothing.
 NOTES = {
+    "0.2.166": [
+        "Headless --tools a,b: the run gets only the tools you name, handy for small local models",
+    ],
     "0.2.165": [
         "Headless --resume now sends a failed model call again, with the same history",
         "A failed model call is sent 3 times, not 9, and each failed attempt is logged as a model_call_failed event",

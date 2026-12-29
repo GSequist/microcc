@@ -106,6 +106,16 @@ def test_a_server_that_fails_to_connect_does_not_fail_the_run(model, tmp_path):
     assert events[-1]["status"] == "DONE", events[-1]
 
 
+def test_tools_is_an_allowlist(model):
+    replies, bodies, headless = model
+    write = [{"type": "function_call", "id": "fc_4", "call_id": "call_w", "name": "write_",
+              "arguments": json.dumps({"file_path": "x.txt", "content": "no"}), "status": "completed"}]
+    replies += [write, DONE]
+    assert headless("Go.", "--tools", "read_,grep_")[-1]["status"] == "DONE"
+    assert sorted(t["name"] for t in bodies[0]["tools"]) == ["grep_", "read_"]
+    assert "is disabled for this run" in json.dumps(bodies[1]["input"])
+
+
 @pytest.mark.parametrize("alive_for, ceiling, arrives", [(1.0, 5, True), (0.0, 5, False), (3.0, 0.7, False)])
 def test_new_bytes_keep_the_first_event_waiting(alive_for, ceiling, arrives):
     """Bytes without events (SSE comments) reset the timer, up to the ceiling."""

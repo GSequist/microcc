@@ -312,3 +312,15 @@ def tools_to_responses(tools: list[dict]) -> list[dict] | None:
          "parameters": tool.get("input_schema", {})}
         for tool in tools
     ] or None
+
+
+def block_text(block: dict) -> str | None:
+    """Text of a text, search_result or plain-text document block, for the wires without citations; None for the rest."""
+    kind, source = block.get("type"), block.get("source")
+    if kind == "text":
+        return block["text"]
+    if kind == "search_result":
+        return f"[{block.get('title') or source}]\n" + "\n".join(c.get("text", "") for c in block.get("content") or [])
+    if kind == "document" and isinstance(source, dict) and source.get("type") == "text":
+        return f"[{block.get('title') or 'document'}]\n{source.get('data', '')}"
+    return None

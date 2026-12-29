@@ -226,6 +226,7 @@ class AnthropicServer(Server):
             yield NS(type="content_block_stop")
         stop = "tool_use" if out[-1][0] == "tool_use" else "end_turn"
         yield NS(type="message_delta", usage=NS(output_tokens=5), delta=NS(stop_reason=stop, stop_details=None))
+        yield NS(type="message_stop")
 
     @property
     def beta(self):

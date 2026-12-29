@@ -34,13 +34,37 @@ def response(raw) -> Response:
     )
 
 
+def _finish(b: dict) -> ContentBlock | None:
+    """The stored form of one streamed block; None for blocks that are empty or not replayed."""
+    if b["type"] == "tool_use":
+        # Unparseable streamed JSON is flagged, never raised: the loop answers it with an is_error result.
+        args, parse_error = {}, b.get("cut", "")
+        if b["input_json"].strip():
+            try:
+                args = json.loads(b["input_json"])
+            except json.JSONDecodeError as e:
+                parse_error = str(e)
+            if not isinstance(args, dict):
+                args, parse_error = {}, "the arguments were not a JSON object"
+        return ContentBlock(type="tool_use", name=b["name"], input=args, id=b["id"], parse_error=parse_error)
+    if b["type"] == "thinking" and (b["thinking"] or b["signature"]):
+        return ContentBlock(type="thinking", thinking=b["thinking"], signature=b["signature"])
+    if b["type"] == "redacted_thinking":
+        return ContentBlock(type="redacted_thinking", data=b["data"])
+    if b["type"] == "text" and b["text"]:
+        return ContentBlock(type="text", text=b["text"])
+    return None
+
+
 async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
     """Iterate Anthropic SDK stream, yield standardized deltas + final Response.
 
     Blocks come back in stream order, every thinking/redacted_thinking block kept whole with its own
     signature (empty text included): replay must match what the model produced, or later blocks 400.
     unstealth: optional str->str for OAuth tool-name mapping."""
-    blocks = []  # one dict per content block, in index order
+    cur = None  # the open content block
+    content = []  # finished blocks, in stream order
+    finished = False
     usage = {}
     stop_reason = ""
     stop_details = None
@@ -71,31 +95,40 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
             cb = event.content_block
             if cb.type == "tool_use":
                 name = unstealth(cb.name) if unstealth else cb.name
-                blocks.append({"type": "tool_use", "id": cb.id, "name": name, "input_json": ""})
-                yield {"type": "tool_use_start", "name": name}
+                cur = {"type": "tool_use", "id": cb.id, "name": name, "input_json": ""}
+                yield {"type": "tool_use_start", "id": cb.id, "name": name}
             elif cb.type == "thinking":
-                blocks.append({"type": "thinking", "thinking": getattr(cb, "thinking", "") or "",
-                               "signature": getattr(cb, "signature", "") or ""})
+                cur = {"type": "thinking", "thinking": getattr(cb, "thinking", "") or "",
+                       "signature": getattr(cb, "signature", "") or ""}
             elif cb.type == "redacted_thinking":
-                blocks.append({"type": "redacted_thinking", "data": getattr(cb, "data", "") or ""})
+                cur = {"type": "redacted_thinking", "data": getattr(cb, "data", "") or ""}
             elif cb.type == "text":
-                blocks.append({"type": "text", "text": getattr(cb, "text", "") or ""})
+                cur = {"type": "text", "text": getattr(cb, "text", "") or ""}
             else:
-                blocks.append({"type": cb.type})  # server-side block we don't replay; keeps indexes aligned
+                cur = {"type": cb.type}  # server-side block we don't replay
 
-        elif event.type == "content_block_delta" and blocks:
-            cur = blocks[-1]
+        elif event.type == "content_block_delta" and cur:
             d = event.delta
             if d.type == "text_delta":
                 cur["text"] = cur.get("text", "") + d.text
                 yield {"type": "text_delta", "text": d.text}
             elif d.type == "thinking_delta":
-                cur["thinking"] = cur.get("thinking", "") + d.thinking
-                yield {"type": "thinking_delta", "thinking": d.thinking}
+                cur["thinking"] = cur.get("thinking", "") + (d.thinking or "")  # redacted blocks can carry empty ones
+                yield {"type": "thinking_delta", "thinking": d.thinking or ""}
             elif d.type == "signature_delta":
                 cur["signature"] = cur.get("signature", "") + (d.signature or "")
             elif d.type == "input_json_delta":
                 cur["input_json"] = cur.get("input_json", "") + d.partial_json
+                if cur["type"] == "tool_use":
+                    yield {"type": "tool_use_delta", "id": cur["id"], "delta": d.partial_json}
+            elif d.type == "citations_delta":
+                yield {"type": "citation_delta", "citation": d.citation}
+
+        elif event.type == "content_block_stop" and cur:
+            block, cur = _finish(cur), None
+            if block:
+                content.append(block)
+                yield {"type": "block_end", "block": block}
 
         elif event.type == "message_delta":
             u = getattr(event, "usage", None)
@@ -104,22 +137,16 @@ async def stream_response(raw_stream, unstealth=None) -> ResponseStream:
             stop_reason = getattr(event.delta, "stop_reason", None) or stop_reason
             stop_details = getattr(event.delta, "stop_details", None) or stop_details
 
-    content = []
-    for b in blocks:
-        if b["type"] == "tool_use":
-            # Unparseable streamed JSON is flagged, never raised: claude_loop_ answers it with an is_error result.
-            parse_error = ""
-            try:
-                args = json.loads(b["input_json"]) if b["input_json"] else {}
-            except json.JSONDecodeError as e:
-                args, parse_error = {}, str(e)
-            content.append(ContentBlock(type="tool_use", name=b["name"], input=args, id=b["id"], parse_error=parse_error))
-        elif b["type"] == "thinking" and (b["thinking"] or b["signature"]):
-            content.append(ContentBlock(type="thinking", thinking=b["thinking"], signature=b["signature"]))
-        elif b["type"] == "redacted_thinking":
-            content.append(ContentBlock(type="redacted_thinking", data=b["data"]))
-        elif b["type"] == "text" and b["text"]:
-            content.append(ContentBlock(type="text", text=b["text"]))
+        elif event.type == "message_stop":
+            finished = True
+
+    if not finished:  # transient for retry.py: a cut reply must not pass as a complete one
+        raise ConnectionError("the stream ended before message_stop")
+    if cur:  # seen on very long calls: message_stop with the call still open
+        block = _finish({**cur, "cut": "the call was cut off before its arguments were complete"})
+        if block:
+            content.append(block)
+            yield {"type": "block_end", "block": block}
 
     yield {
         "type": "response",

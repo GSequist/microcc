@@ -14,6 +14,8 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 
+from micro_cc.models.types import ContextOverflowError
+
 BASE_SLEEP = 2
 MAX_RETRY_AFTER = 60  # longest server-asked wait we honor
 
@@ -74,7 +76,7 @@ async def prime_stream(gen, timeout: float, received=lambda: 0, ceiling: float =
 
 _TRANSIENT_NAMES = {"APIConnectionError", "APITimeoutError", "InternalServerError", "OverloadedError",
                     "RateLimitError", "ServiceUnavailableError", "APIError"}  # bare APIError = in-stream error event
-_TRANSIENT_TYPES = {"overloaded_error", "api_error", "server_error", "rate_limit_error", "timeout"}
+_TRANSIENT_TYPES = {"overloaded_error", "api_error", "server_error", "rate_limit_error", "rate_limit_exceeded", "timeout"}
 
 
 def is_transient(e: BaseException) -> bool:
@@ -108,8 +110,20 @@ def is_thinking_rejection(e: BaseException) -> bool:
     return getattr(e, "status_code", None) == 400 and bool(_THINKING_400.search(str(e)))
 
 
+_OVERFLOW = re.compile(r"prompt is too long|exceed context limit|context_length_exceeded|exceeds the context window"
+                       r"|maximum context length|exceeds the maximum number of tokens", re.I)
+
+
+def is_context_overflow(e: BaseException) -> bool:
+    """A 400, or an in-stream error (no status, or the stream's own 200), saying the input doesn't fit the window."""
+    return (getattr(e, "status_code", None) in (None, 200, 400)
+            and bool(_OVERFLOW.search(f"{getattr(e, 'code', None) or ''} {e}")))
+
+
 async def _open(send, *, stream, decode, decode_stream, timeout, retries, label):
-    """Run `send()` up to `retries` times with exponential backoff; None after the last failure."""
+    """Run `send()` up to `retries` times with exponential backoff; None after the last failure.
+    Raised at once, since a resend can't help: ContextOverflowError, ThinkingRejected, and any 403 as it came
+    (its message is for the user, e.g. a spending limit)."""
     for attempt in range(retries):
         http = None  # the SDK stream's HTTP response
         try:
@@ -119,6 +133,11 @@ async def _open(send, *, stream, decode, decode_stream, timeout, retries, label)
                 return await prime_stream(decode_stream(raw), timeout, lambda: getattr(http, "num_bytes_downloaded", 0))
             return decode(raw)
         except Exception as e:
+            if is_context_overflow(e):
+                raise ContextOverflowError(str(e)) from e
+            if getattr(e, "status_code", None) == 403:
+                _report_failed(label, attempt + 1, e, http)
+                raise
             if is_thinking_rejection(e):
                 raise ThinkingRejected(str(e)) from e
             print(f"\n[{label}]: {e}", file=sys.stderr, flush=True)  # stderr: stdout may be a JSON stream

@@ -196,7 +196,8 @@ async def model_call(
     retries: int = 3,
     cache_key: str | None = None,
     diagnostics: dict | None = None,
-) -> Response | ResponseStream | None:
+    count_only: bool = False,
+) -> Response | ResponseStream | int | None:
     """Call `model` on `provider` (default: the active one) with the application's message format.
 
     Non-stream calls return Response; streams yield deltas then a final response event.
@@ -204,6 +205,9 @@ async def model_call(
     turn; unknown providers fail instead of silently billing another one.
     cache_key routes a conversation to one OpenAI cache; diagnostics ({"previous_message_id": id or None})
     asks Anthropic why the cache missed. Providers that don't take them ignore them.
+    count_only returns the exact input size of this request (system, tools, messages) instead of sending it;
+    None where the provider can't count or the count failed: keep the estimate.
+    Raises ContextOverflowError when the input doesn't fit the model's window.
     """
     from micro_cc.models import catalog, providers
 
@@ -230,7 +234,15 @@ async def model_call(
             retries=retries,
             cache_key=cache_key,
             diagnostics=diagnostics,
+            count_only=count_only,
         )
+
+    if count_only:
+        try:
+            return await send(input)
+        except Exception as e:
+            print(f"\n[{provider} model_call]: token count failed: {e}", file=sys.stderr, flush=True)
+            return None
 
     try:
         result = await send(input)

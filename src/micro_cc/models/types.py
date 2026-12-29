@@ -46,6 +46,18 @@ class Response:
     response_id: str = ""  # any provider's; `id` stays Anthropic's, which is sent back to it
 
 
+class ContextOverflowError(Exception):
+    """The request is larger than the model's context window: resending the same body fails again."""
+
+
+class ModelStreamError(Exception):
+    """The provider reported a failure inside the stream; `body` is what retry.is_transient reads."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(f"{code}: {message}" if code else message)
+        self.body = {"code": code}
+
+
 class TextDelta(TypedDict):
     type: Literal["text_delta"]
     text: str
@@ -58,7 +70,26 @@ class ThinkingDelta(TypedDict):
 
 class ToolUseStart(TypedDict):
     type: Literal["tool_use_start"]
+    id: str
     name: str
+
+
+class ToolUseDelta(TypedDict):
+    """A piece of a call's argument JSON, for live display; the parsed call comes in block_end and the response."""
+    type: Literal["tool_use_delta"]
+    id: str
+    delta: str
+
+
+class BlockEnd(TypedDict):
+    """A finished block, the same object the final response holds. Chat wires only know at the end of the stream."""
+    type: Literal["block_end"]
+    block: ContentBlock
+
+
+class CitationDelta(TypedDict):
+    type: Literal["citation_delta"]
+    citation: object  # raw Anthropic SDK citation
 
 
 class ResponseEvent(TypedDict):
@@ -74,5 +105,5 @@ class StreamReset(TypedDict):
     attempt: int
 
 
-StreamEvent = TextDelta | ThinkingDelta | ToolUseStart | ResponseEvent | StreamReset
+StreamEvent = TextDelta | ThinkingDelta | ToolUseStart | ToolUseDelta | BlockEnd | CitationDelta | ResponseEvent | StreamReset
 ResponseStream = AsyncIterator[StreamEvent]

@@ -87,6 +87,8 @@ def response(raw, *, reasoning: Reasoning = "none") -> Response:
         except (json.JSONDecodeError, TypeError) as e:
             args = {}
             parse_error = str(e)
+        if not isinstance(args, dict):
+            args, parse_error = {}, "the arguments were not a JSON object"
         # Gemini: thought signature on the first call of a step, under extra_content.google; must be replayed.
         google = ((getattr(tc, "model_extra", None) or {}).get("extra_content") or {}).get("google") or {}
         blocks.append(ContentBlock(
@@ -148,8 +150,9 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
                 # Gemini sends each call whole and has no index: open the next free slot.
                 key = len(tool_calls)
             if key not in tool_calls:
-                tool_calls[key] = {"id": tc.id or "", "name": tc.function.name if tc.function else "", "args": "", "google": {}}
-                yield {"type": "tool_use_start", "name": tool_calls[key]["name"]}
+                tool_calls[key] = {"id": tc.id or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
+                                   "name": tc.function.name if tc.function else "", "args": "", "google": {}}
+                yield {"type": "tool_use_start", "id": tool_calls[key]["id"], "name": tool_calls[key]["name"]}
             google = ((getattr(tc, "model_extra", None) or {}).get("extra_content") or {}).get("google") or {}
             if google.get("thought_signature"):
                 tool_calls[key]["google"] = google
@@ -158,6 +161,7 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
                 if isinstance(piece, dict):
                     piece = json.dumps(piece)
                 tool_calls[key]["args"] += piece
+                yield {"type": "tool_use_delta", "id": tool_calls[key]["id"], "delta": piece}
 
     blocks = []
     if signed:
@@ -184,10 +188,14 @@ async def stream_response(raw_stream, *, reasoning: Reasoning = "none") -> Respo
                 args = json.loads(tc["args"])
             except json.JSONDecodeError as e:
                 parse_error = str(e)
+            if not isinstance(args, dict):
+                args, parse_error = {}, "the arguments were not a JSON object"
         blocks.append(ContentBlock(
             type="tool_use", name=tc["name"], input=args, parse_error=parse_error,
-            id=tc["id"] or f"call_{uuid.uuid4().hex[:24]}",  # some servers omit ids; results pair on them
+            id=tc["id"],
             provider_data={"google": tc["google"]} if tc["google"] else {},
         ))
+    for block in blocks:  # this wire doesn't mark where a block ends
+        yield {"type": "block_end", "block": block}
     result = Response(content=blocks, usage=usage, stop_reason=_STOP.get(finish, finish), response_id=response_id)
     yield {"type": "response", "response": result, "usage": usage}

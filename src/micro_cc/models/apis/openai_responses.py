@@ -19,7 +19,7 @@ from micro_cc.models.catalog import PROVIDERS, max_output_for, resolve_effort
 from micro_cc.models.client import cached_client
 from micro_cc.models.providers import credentials
 from micro_cc.models.retry import first_event_timeout, retry_call
-from micro_cc.models.schema import tools_to_responses
+from micro_cc.models.schema import block_text, tools_to_responses
 
 FALLBACK_MAX_TOKENS = 120000
 
@@ -27,6 +27,14 @@ FALLBACK_MAX_TOKENS = 120000
 def _image_part(source: dict) -> dict:
     media = source.get("media_type", "image/jpeg")
     return {"type": "input_image", "image_url": f"data:{media};base64,{source.get('data', '')}", "detail": "auto"}
+
+
+def _file_part(block: dict) -> dict:
+    source, name = block.get("source") or {}, block.get("title") or "document"
+    if source.get("type") != "base64":
+        return {"type": "input_text", "text": f"[{name}: this document can't be shown to you]"}
+    return {"type": "input_file", "filename": name if name.lower().endswith(".pdf") else f"{name}.pdf",
+            "file_data": f"data:{source.get('media_type', 'application/pdf')};base64,{source.get('data', '')}"}
 
 
 def _assistant(content: list, replay_reasoning: bool) -> list:
@@ -58,21 +66,23 @@ def _user(content: list) -> list:
         if btype == "tool_result":
             tr = block.get("content", "")
             if isinstance(tr, list):
-                # function_call_output takes a string; the image rides in the following user item.
-                text = "\n".join(i["text"] for i in tr if i.get("type") == "text")
+                # function_call_output takes a string; images and PDFs ride in the following user item.
+                files = [i for i in tr if i.get("type") == "document" and block_text(i) is None]
+                text = "\n".join([*(t for i in tr if (t := block_text(i)) is not None),
+                                  *(f"[{i.get('title') or 'document'} attached — see following message]" for i in files)])
                 # Stored history has images replaced by text: only point at a following image when one exists.
                 if any(i.get("type") == "image" for i in tr):
                     text = f"{text}\n[image attached — see following message]".lstrip()
                 out.append({"type": "function_call_output", "call_id": block["tool_use_id"], "output": text})
-                parts += [_image_part(i.get("source", {})) for i in tr if i.get("type") == "image"]
+                parts += [_image_part(i.get("source", {})) for i in tr if i.get("type") == "image"] + [_file_part(i) for i in files]
             else:
                 out.append({"type": "function_call_output", "call_id": block["tool_use_id"], "output": tr})
-        elif btype == "text":
-            parts.append({"type": "input_text", "text": block["text"]})
+        elif (text := block_text(block)) is not None:
+            parts.append({"type": "input_text", "text": text})
         elif btype == "image":
             parts.append(_image_part(block.get("source", {})))
         elif btype == "document":
-            parts.append({"type": "input_text", "text": "[PDF document attached]"})
+            parts.append(_file_part(block))
     return out + ([{"role": "user", "content": parts}] if parts else [])
 
 
@@ -157,7 +167,7 @@ def client_for(provider: str, alias: str, timeout=480):
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
-               cache_key=None, diagnostics=None):
+               cache_key=None, diagnostics=None, count_only=False):
     c = PROVIDERS.get(provider, {}).get("compat", {})
     replay, cache_ttl = bool(c.get("replay_reasoning")), c.get("explicit_cache")
     client = client_for(provider, alias, client_timeout)
@@ -198,6 +208,10 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     if resp_tools:
         params["tools"] = resp_tools
         params["tool_choice"] = "auto"
+
+    if count_only:
+        keys = ("model", "input", "instructions", "tools", "tool_choice", "reasoning")
+        return (await client.responses.input_tokens.count(**{k: params[k] for k in keys if k in params})).input_tokens
 
     return await retry_call(
         lambda: client.responses.create(**params),

@@ -42,7 +42,12 @@ claude_loop_ / summary / memory review / vision / image captions
   google-auth for Vertex) is installed on demand at `/login` and again at call time if missing.
 - **Credentials** live in `~/.micro-cc/.env` (0600, rewritten atomically by `/login`). Keys a
   child can reload from that file are hidden from the model's `bash_` shell.
-- **`adapters/`** decode SDK output per protocol. They have no SDK imports.
+- **`adapters/`** decode SDK output per protocol. They have no SDK imports. A stream yields `text_delta`, `thinking_delta`,
+  `tool_use_start {id, name}`, `tool_use_delta {id, delta}` (argument JSON as written), `block_end {block}` (each finished
+  block), `citation_delta` (Anthropic only) and one last `response`. A consumer takes the ones it needs.
+- **Errors**: `ContextOverflowError` (input larger than the window) and any 403 are raised at once, not retried. A stream
+  that ends without its closing event counts as dropped (not checked on chat wires: some hosts never send one).
+- **`count_only=True`** returns the exact input size instead of calling the model; None on chat wires.
 - **Thinking replay**: every thinking block is stored byte-exact and stamped (`client.stamp_thinking`) with its
   origin (provider, model, system, tools), a digest of the content before it and the block before it. Each call
   sends only blocks whose stamp still holds (`drop_foreign_thinking`), the same check the APIs run on signatures;

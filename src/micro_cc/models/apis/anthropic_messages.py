@@ -192,7 +192,7 @@ def _build_messages(input, encoded_image, pdf) -> tuple:
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
-               cache_key=None, diagnostics=None):
+               cache_key=None, diagnostics=None, count_only=False):
     betas_on = bool(PROVIDERS.get(provider, {}).get("compat", {}).get("betas"))
     oauth = PROVIDERS.get(provider, {}).get("auth") == "oauth"
     # A venv rebuild may have dropped the optional dependency; reinstall it before building the client.
@@ -233,6 +233,10 @@ async def call(provider, alias, model_id, *, input, encoded_image=None, tools=No
     params["stream"] = stream
     if diagnostics is not None and PROVIDERS.get(provider, {}).get("compat", {}).get("diagnostics"):
         params["diagnostics"] = diagnostics  # direct API and Foundry; Bedrock/Vertex reject it
+
+    if count_only:
+        keys = ("model", "system", "tools", "tool_choice", "thinking", "messages")
+        return (await client.beta.messages.count_tokens(**{k: params[k] for k in keys if k in params})).input_tokens
 
     def decode(raw):
         if oauth:

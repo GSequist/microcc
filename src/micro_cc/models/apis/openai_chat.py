@@ -27,7 +27,7 @@ from micro_cc.models.catalog import (
 from micro_cc.models.client import CACHE_CONTROL, cached_client
 from micro_cc.models.providers import credentials
 from micro_cc.models.retry import first_event_timeout, retry_call
-from micro_cc.models.schema import tools_to_chat
+from micro_cc.models.schema import block_text, tools_to_chat
 
 FALLBACK_MAX_TOKENS = 64000  # unknown models: caps a runaway reasoning turn at ~half the old waste, still fits big writes
 IMAGE_PLACEHOLDER = "[image attached — see following message]"
@@ -36,6 +36,16 @@ IMAGE_PLACEHOLDER = "[image attached — see following message]"
 def _image_part(source: dict) -> dict:
     media = source.get("media_type", "image/jpeg")
     return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{source.get('data', '')}"}}
+
+
+def _file_part(block: dict, dialect) -> dict:
+    """A PDF where the host takes files (LiteLLM, OpenRouter); elsewhere a note, so the model knows it hasn't seen it."""
+    source, name = block.get("source") or {}, block.get("title") or "document"
+    if dialect not in ("litellm", "openrouter") or source.get("type") != "base64":
+        return {"type": "text", "text": f"[{name}: this document can't be shown to you; extract its text with a tool]"}
+    return {"type": "file", "file": {
+        "filename": name if name.lower().endswith(".pdf") else f"{name}.pdf",
+        "file_data": f"data:{source.get('media_type', 'application/pdf')};base64,{source.get('data', '')}"}}
 
 
 def _assistant(content: list, dialect) -> dict:
@@ -72,7 +82,7 @@ def _assistant(content: list, dialect) -> dict:
     return m
 
 
-def _user(content: list) -> list:
+def _user(content: list, dialect=None) -> list:
     """Tool results become `tool` messages; text/images follow as one user message."""
     results, parts = [], []
     for block in content:
@@ -83,20 +93,23 @@ def _user(content: list) -> list:
             tr = block.get("content", "")
             if isinstance(tr, list):
                 # `tool` messages don't take images everywhere; the image rides in the next user message.
-                text = "\n".join(i["text"] for i in tr if i.get("type") == "text")
+                files = [i for i in tr if i.get("type") == "document" and block_text(i) is None]
+                text = "\n".join([*(t for i in tr if (t := block_text(i)) is not None),
+                                  *(f"[{i.get('title') or 'document'} attached — see following message]" for i in files)])
                 # Stored history has images replaced by text: only point at a following image when one exists.
                 if any(i.get("type") == "image" for i in tr):
                     text = f"{text}\n{IMAGE_PLACEHOLDER}" if text else IMAGE_PLACEHOLDER
                 results.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": text})
                 parts += [_image_part(i.get("source", {})) for i in tr if i.get("type") == "image"]
+                parts += [_file_part(i, dialect) for i in files]
             else:
                 results.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": tr})
-        elif btype == "text":
-            parts.append({"type": "text", "text": block["text"]})
+        elif (text := block_text(block)) is not None:
+            parts.append({"type": "text", "text": text})
         elif btype == "image":
             parts.append(_image_part(block.get("source", {})))
         elif btype == "document":
-            parts.append({"type": "text", "text": "[PDF document attached]"})
+            parts.append(_file_part(block, dialect))
     if len(parts) == 1 and parts[0]["type"] == "text":
         return results + [{"role": "user", "content": parts[0]["text"]}]
     return results + ([{"role": "user", "content": parts}] if parts else [])
@@ -116,7 +129,14 @@ def to_chat(anthropic_msgs: list, dialect=None, cache_control=False) -> list:
         elif role == "assistant" and isinstance(content, list):
             out.append(_assistant(content, dialect))
         elif role == "user" and isinstance(content, list):
-            out += _user(content)
+            items = _user(content, dialect)
+            results = [i for i in items if i["role"] == "tool"]
+            # Parallel results stored as separate messages: an attachment of the first may not come between `tool` messages.
+            at = len(out)
+            while results and at and out[at - 1]["role"] == "user":
+                at -= 1
+            out[at:at] = results
+            out += items[len(results):]
         else:
             out.append({"role": role, "content": content})
     return out
@@ -176,7 +196,9 @@ def client_for(provider: str, alias: str, timeout=480):
 
 async def call(provider, alias, model_id, *, input, encoded_image=None, tools=None, stream=False,
                thinking=False, reasoning_effort=None, max_tokens=None, client_timeout=480, pdf=None, retries=3,
-               cache_key=None, diagnostics=None):
+               cache_key=None, diagnostics=None, count_only=False):
+    if count_only:
+        return None  # no counting endpoint on this wire: the caller keeps its estimate
     p = PROVIDERS.get(provider, {})
     c = p.get("compat", {})
     dialect = c.get("reasoning")

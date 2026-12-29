@@ -593,10 +593,13 @@ class ImageConverter(MediaConverter):
 
         # encoded_image is bare base64; the provider adds its own envelope.
         # Use the selected model, not a Claude default.
-        response = asyncio.run(model_call(
-            input=prompt, encoded_image=image_base64,
-            model=settings_store_.get_setting("model"),
-        ))
+        try:
+            response = asyncio.run(model_call(
+                input=prompt, encoded_image=image_base64,
+                model=settings_store_.get_setting("model"),
+            ))
+        except Exception:  # no caption must not cost the rest of the conversion
+            return ""
         if response is None:
             return ""
         return "\n".join(block.text for block in response.content if block.type == "text")

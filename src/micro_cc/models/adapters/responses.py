@@ -2,7 +2,7 @@
 
 import json
 
-from micro_cc.models.types import ContentBlock, Response, ResponseStream, Usage
+from micro_cc.models.types import ContentBlock, ModelStreamError, Response, ResponseStream, Usage
 
 
 def _blocks_from_item(item) -> list:
@@ -35,6 +35,8 @@ def _blocks_from_item(item) -> list:
         except (json.JSONDecodeError, TypeError) as e:
             args = {}
             parse_error = str(e)
+        if not isinstance(args, dict):
+            args, parse_error = {}, "the arguments were not a JSON object"
         return [ContentBlock(
             type="tool_use", name=item.name, input=args, id=item.call_id, parse_error=parse_error,
         )]
@@ -76,7 +78,9 @@ async def stream_response(resp_stream) -> ResponseStream:
     pair — matching response()'s non-stream handling of the same item
     stream via _blocks_from_item.
     """
-    items = []
+    blocks = []
+    call_ids = {}  # function_call item id -> call_id: argument deltas only carry the item id
+    finished = False
     usage = {}
     stop = ""
     response_id = ""
@@ -88,16 +92,28 @@ async def stream_response(resp_stream) -> ResponseStream:
         elif et == "response.reasoning_summary_text.delta":
             yield {"type": "thinking_delta", "thinking": ev.delta}
         elif et == "response.output_item.added" and getattr(ev.item, "type", "") == "function_call":
-            yield {"type": "tool_use_start", "name": getattr(ev.item, "name", "")}
+            call_id = getattr(ev.item, "call_id", "") or ""
+            call_ids[getattr(ev.item, "id", None)] = call_id
+            yield {"type": "tool_use_start", "id": call_id, "name": getattr(ev.item, "name", "")}
+        elif et == "response.function_call_arguments.delta":
+            if call_ids.get(ev.item_id):
+                yield {"type": "tool_use_delta", "id": call_ids[ev.item_id], "delta": ev.delta}
         elif et == "response.output_item.done":
-            items.append(ev.item)
+            for block in _blocks_from_item(ev.item):
+                blocks.append(block)
+                yield {"type": "block_end", "block": block}
+        elif et in ("response.failed", "error"):
+            err = getattr(ev.response, "error", None) if et == "response.failed" else ev
+            raise ModelStreamError(getattr(err, "message", None) or "the response failed", getattr(err, "code", None) or "")
         elif et in ("response.completed", "response.incomplete"):
+            finished = True
             details = getattr(ev.response, "incomplete_details", None)
             if getattr(details, "reason", "") == "max_output_tokens":
                 stop = "max_tokens"
             usage = _usage(ev.response.usage)
             response_id = getattr(ev.response, "id", "") or ""
 
-    blocks = [b for item in items for b in _blocks_from_item(item)]
+    if not finished:  # transient for retry.py: a cut reply must not pass as a complete one
+        raise ConnectionError("the stream ended before response.completed")
     yield {"type": "response", "response": Response(content=blocks, usage=usage, stop_reason=stop, response_id=response_id),
            "usage": usage}

@@ -781,6 +781,9 @@ def start_headless_():
     parser.add_argument("--disallowed-tools", default=None,
                          help="Comma-separated tool names never offered and refused if called (subagents inherit it), "
                          "e.g. memory_,search_history_. To stop subagent spawns use --no-subagents.")
+    parser.add_argument("--tools", default=None,
+                        help="Comma-separated tool names: only these are offered and accepted (subagents inherit it). "
+                        "Tools loaded on demand also need search_tools and use_tool_.")
     parser.add_argument("--inject", action="append", default=[], metavar="DIR",
                          help="Folder with this run's own tools/ hooks/ skills/ mcps/ and CLAUDE.md, on top of ~/.micro-cc "
                          "(repeatable; subagents inherit it). Its tools are offered from the first turn.")
@@ -801,6 +804,8 @@ def start_headless_():
         os.environ["MICROCC_NO_THINKING"] = "1"
     if args.disallowed_tools is not None:
         os.environ["MICROCC_DISALLOWED_TOOLS"] = args.disallowed_tools
+    if args.tools is not None:
+        os.environ["MICROCC_TOOLS"] = args.tools
     if args.inject:
         os.environ["MICROCC_INJECT"] = os.pathsep.join(os.path.abspath(os.path.expanduser(d)) for d in args.inject)
     if args.run_id and "/sub-" not in args.run_id:

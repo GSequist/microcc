@@ -199,6 +199,10 @@ async def claude_loop(
     default_tools += [t for t in injected_tools() if t.__name__ not in core_names]  # headless --inject
     # MICROCC_DISALLOWED_TOOLS (headless --disallowed-tools, inherited by subagents): never offered, refused if called.
     disallowed = {t.strip() for t in os.environ.get("MICROCC_DISALLOWED_TOOLS", "").split(",") if t.strip()}
+    # MICROCC_TOOLS (headless --tools): the opposite list, only these.
+    allowed = {t.strip() for t in os.environ.get("MICROCC_TOOLS", "").split(",") if t.strip()}
+    if allowed:
+        default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ in allowed]
     default_tools = [t for t in default_tools if (t.func if isinstance(t, partial) else t).__name__ not in disallowed]
     tool_schemas = []
     for tool in default_tools:
@@ -459,7 +463,7 @@ async def claude_loop(
                     if reason:
                         c["error"] = f"Error: {reason}"
                         continue
-                    if inner in disallowed:
+                    if inner in disallowed or (allowed and inner not in allowed):
                         c["error"] = f"Error: tool '{inner}' is disabled for this run. Do the work without it."
                         continue
 
